@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --hanouti-green: #0B3B2C;
+    --hanouti-green-hover: #082D21;
+    --hanouti-green-soft: #EBF3EF;
+    --hanouti-gold: #C59B38;
+    --hanouti-gold-hover: #AD862A;
+    --hanouti-gold-soft: #FBF6E9;
+    --hanouti-canvas: #FAFBF9;
+    --hanouti-surface: #FFFFFF;
+    --hanouti-border: #E2E7E4;
+    --hanouti-ink: #111C17;
+    --hanouti-muted: #52635B;
+  }
+
+  html {
+    font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  html[dir="ltr"] {
+    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-mono-tabular {
+  font-family: 'IBM Plex Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Keep Leaflet tile panes & controls in LTR while preserving RTL typography inside popups */
+.leaflet-container {
+  direction: ltr;
+  text-align: left;
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  z-index: 1;
+}
+
+html[dir="rtl"] .leaflet-popup-content {
+  direction: rtl;
+  text-align: right;
+}
+
