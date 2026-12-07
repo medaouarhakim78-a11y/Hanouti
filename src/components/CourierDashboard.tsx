@@ -37,6 +37,7 @@ import {
   requestCurrentPosition,
 } from '../utils/geo';
 import { DeliveryRouteMap } from './maps/LazyMaps';
+import { RegistrationReviewNotice } from './RegistrationReviewNotice';
 
 type CourierOrderFilter = 'all' | 'pickup' | 'shipped' | 'delivered';
 
@@ -135,6 +136,20 @@ export const CourierDashboard: React.FC = () => {
           {t.accountHub}
         </button>
       </main>
+    );
+  }
+
+  if (
+    currentUser.accountStatus !== 'suspended' &&
+    currentUser.registrationStatus &&
+    currentUser.registrationStatus !== 'approved'
+  ) {
+    return (
+      <RegistrationReviewNotice
+        status={currentUser.registrationStatus}
+        reason={currentUser.registrationDecisionReason}
+        language={language}
+      />
     );
   }
 

@@ -8,7 +8,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:admin": "tsx scripts/test-admin.ts",
+    "test:reviews": "tsx scripts/test-reviews.ts",
+    "test:security": "tsx scripts/test-security-qa.ts",
+    "test:favorites": "tsx scripts/test-favorites.ts",
+    "test:saver": "tsx scripts/test-saver.ts",
+    "test:qa": "npm run test:admin && npm run test:reviews && npm run test:favorites && npm run test:security && npm run test:saver"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

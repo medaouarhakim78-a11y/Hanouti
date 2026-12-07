@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, Lock, ShieldCheck, Truck } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import {
@@ -11,6 +11,8 @@ import {
   WILAYAS,
 } from '../i18n/translations';
 import type { GeoCoordinates, Order } from '../types/marketplace';
+import { fetchHanoutiFindCheckoutOffer } from '../services/hanoutiFind';
+import type { HanoutiFindOffer, HanoutiFindRequest } from '../types/hanoutiFind';
 import { getCommuneFallbackCoords } from '../utils/geo';
 import { LeafletLocationPicker } from './maps/LazyMaps';
 
@@ -24,6 +26,8 @@ export const CheckoutView: React.FC = () => {
     listings,
     cartSubtotalDzd,
     placeOrder,
+    placeFindOfferOrder,
+    selectedFindOfferId,
     navigateTo,
   } = useMarketplace();
 
@@ -42,6 +46,14 @@ export const CheckoutView: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const submitLockRef = useRef(false);
+  const [findCheckout, setFindCheckout] = useState<{
+    offer: HanoutiFindOffer;
+    request: HanoutiFindRequest;
+  } | null>(null);
+  const [findCheckoutLoading, setFindCheckoutLoading] = useState(Boolean(selectedFindOfferId));
+  const [findCheckoutError, setFindCheckoutError] = useState<string | null>(null);
+  const [findCheckoutAttempt, setFindCheckoutAttempt] = useState(0);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -62,40 +74,91 @@ export const CheckoutView: React.FC = () => {
     }
   }, [currentUser]);
 
+  useEffect(() => {
+    if (!selectedFindOfferId) {
+      setFindCheckout(null);
+      setFindCheckoutError(null);
+      setFindCheckoutLoading(false);
+      return;
+    }
+    let disposed = false;
+    setFindCheckout(null);
+    setFindCheckoutLoading(true);
+    setFindCheckoutError(null);
+    void fetchHanoutiFindCheckoutOffer(selectedFindOfferId)
+      .then((result) => {
+        if (!disposed) setFindCheckout(result);
+      })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          setFindCheckoutError(
+            error instanceof Error ? error.message : 'Unable to load the accepted offer.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!disposed) setFindCheckoutLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [selectedFindOfferId, findCheckoutAttempt]);
+
   const BackIcon = language === 'ar' ? ArrowRight : ArrowLeft;
-  const hasPhysicalProduct = cart.some((c) => {
+  const hasPhysicalProduct = Boolean(selectedFindOfferId && findCheckout) || cart.some((c) => {
     const l = listings.find((item) => item.id === c.listingId);
     return l?.type === 'product';
   });
+  const checkoutSubtotalDzd = findCheckout?.offer.priceDzd ?? cartSubtotalDzd;
   const checkoutDeliveryFeeDzd = calculateDeliveryFeeDzd(
     wilaya,
     commune,
-    cartSubtotalDzd,
+    checkoutSubtotalDzd,
     hasPhysicalProduct
   );
-  const totalDzd = cartSubtotalDzd + checkoutDeliveryFeeDzd;
+  const totalDzd = checkoutSubtotalDzd + checkoutDeliveryFeeDzd;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setErrorMsg(null);
     setSubmitting(true);
-    const res = await placeOrder({
-      customerName: fullName,
-      customerPhone: phone,
-      wilaya,
-      commune,
-      deliveryAddress: address,
-      deliveryLatitude: deliveryCoords?.lat,
-      deliveryLongitude: deliveryCoords?.lng,
-      notes,
-    });
-    setSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
-      return;
-    }
-    if (res.order) {
-      setConfirmedOrder(res.order);
+    try {
+      const payload = {
+        customerName: fullName.trim(),
+        customerPhone: phone.trim(),
+        wilaya,
+        commune,
+        deliveryAddress: address.trim(),
+        deliveryLatitude: deliveryCoords?.lat,
+        deliveryLongitude: deliveryCoords?.lng,
+        notes: notes.trim(),
+      };
+      const res = selectedFindOfferId
+        ? await placeFindOfferOrder(selectedFindOfferId, payload)
+        : await placeOrder(payload);
+      if (res.error) {
+        setErrorMsg(res.error);
+        return;
+      }
+      if (res.order) {
+        setConfirmedOrder(res.order);
+      }
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error
+          ? error.message
+          : getLocalizedText(
+              language,
+              'تعذر إتمام الطلب بسبب خطأ غير متوقع.',
+              'The order could not be completed because of an unexpected error.',
+              'La commande n’a pas pu être finalisée en raison d’une erreur inattendue.'
+            )
+      );
+    } finally {
+      submitLockRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -158,7 +221,7 @@ export const CheckoutView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => navigateTo('home')}
+              onClick={() => navigateTo(selectedFindOfferId ? 'find' : 'home')}
               className="px-5 py-2.5 rounded-lg border border-[#E2E7E4] text-[#111C17] text-sm font-semibold cursor-pointer"
             >
               {t.backToHome}
@@ -173,7 +236,7 @@ export const CheckoutView: React.FC = () => {
     <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
       <button
         type="button"
-        onClick={() => navigateTo('home')}
+        onClick={() => navigateTo(selectedFindOfferId ? 'find' : 'home')}
         className="inline-flex items-center gap-2 text-sm font-medium text-[#52635B] hover:text-[#0B3B2C] cursor-pointer"
       >
         <BackIcon className="w-4 h-4" />
@@ -182,7 +245,27 @@ export const CheckoutView: React.FC = () => {
 
       <h1 className="text-2xl sm:text-3xl font-bold text-[#111C17]">{t.checkoutTitle}</h1>
 
-      {cart.length === 0 ? (
+      {selectedFindOfferId && findCheckoutLoading ? (
+        <div role="status" aria-busy="true" className="rounded-2xl border border-[#E2E7E4] bg-white p-10 text-center text-sm text-[#52635B]">
+          {getLocalizedText(language, 'جارٍ تحميل العرض المقبول...', 'Loading accepted offer...', 'Chargement de l’offre acceptée...')}
+        </div>
+      ) : selectedFindOfferId && findCheckoutError ? (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-white p-6 text-sm text-red-800">
+          <p>{findCheckoutError}</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" onClick={() => setFindCheckoutAttempt((attempt) => attempt + 1)} className="rounded-lg bg-[#0B3B2C] px-4 py-2 text-xs font-semibold text-white">
+              {getLocalizedText(language, 'إعادة المحاولة', 'Retry', 'Réessayer')}
+            </button>
+            <button type="button" onClick={() => navigateTo('find')} className="rounded-lg border border-[#E2E7E4] px-4 py-2 text-xs font-semibold text-[#52635B]">
+              {getLocalizedText(language, 'العودة إلى HANOUTI FIND', 'Return to HANOUTI FIND', 'Retour à HANOUTI FIND')}
+            </button>
+          </div>
+        </div>
+      ) : selectedFindOfferId && !findCheckout ? (
+        <div role="status" aria-busy="true" className="rounded-2xl border border-[#E2E7E4] bg-white p-10 text-center text-sm text-[#52635B]">
+          {getLocalizedText(language, 'جارٍ تحميل العرض المقبول...', 'Loading accepted offer...', 'Chargement de l’offre acceptée...')}
+        </div>
+      ) : !selectedFindOfferId && cart.length === 0 ? (
         <div className="bg-white border border-[#E2E7E4] rounded-xl p-10 text-center space-y-4">
           <p className="text-base font-medium text-[#111C17]">{t.cartEmpty}</p>
           <button
@@ -215,6 +298,15 @@ export const CheckoutView: React.FC = () => {
           >
             {t.signIn}
           </button>
+        </div>
+      ) : currentUser.role !== 'customer' ? (
+        <div className="rounded-2xl border border-amber-200 bg-[#FBF6E9] p-6 text-center text-sm text-[#6A5118]">
+          {getLocalizedText(
+            language,
+            'إتمام هذا الطلب متاح لحسابات العملاء فقط.',
+            'Only customer accounts can place this order.',
+            'Seuls les comptes clients peuvent passer cette commande.'
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -383,7 +475,17 @@ export const CheckoutView: React.FC = () => {
           <aside className="lg:col-span-5 bg-white border border-[#E2E7E4] rounded-2xl p-6 space-y-4">
             <h2 className="text-lg font-bold text-[#111C17]">{t.cartTitle}</h2>
             <div className="space-y-3 divide-y divide-[#E2E7E4]/70">
-              {cart.map((c) => {
+              {findCheckout ? (
+                <div className="pt-3 first:pt-0 flex justify-between gap-3 text-sm">
+                  <span className="text-[#111C17]">
+                    {findCheckout.offer.productName}{' '}
+                    <span className="text-[#52635B]">· {getLocalizedText(language, findCheckout.offer.storeNameAr, findCheckout.offer.storeNameEn, findCheckout.offer.storeNameEn)}</span>
+                  </span>
+                  <span className="font-semibold text-[#0B3B2C] tabular-nums shrink-0">
+                    {formatDzd(findCheckout.offer.priceDzd, language)}
+                  </span>
+                </div>
+              ) : cart.map((c) => {
                 const l = listings.find((item) => item.id === c.listingId);
                 if (!l) return null;
                 return (
@@ -402,7 +504,7 @@ export const CheckoutView: React.FC = () => {
             <div className="pt-4 border-t border-[#E2E7E4] space-y-2 text-sm">
               <div className="flex justify-between text-[#52635B]">
                 <span>{t.subtotal}</span>
-                <span className="tabular-nums">{formatDzd(cartSubtotalDzd, language)}</span>
+                <span className="tabular-nums">{formatDzd(checkoutSubtotalDzd, language)}</span>
               </div>
               <div className="flex justify-between text-[#52635B]">
                 <span>

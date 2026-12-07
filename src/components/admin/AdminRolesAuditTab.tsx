@@ -7,11 +7,19 @@ import {
   filterAuditLogs,
   isActiveAccount,
   isAdminRole,
+  isContentModeratorRole,
   isSuperAdminRole,
 } from '../../utils/admin';
 import type { AdminAuditLog, UserRole } from '../../types/marketplace';
 
-const ROLE_OPTIONS: UserRole[] = ['customer', 'merchant', 'courier', 'admin', 'super_admin'];
+const ROLE_OPTIONS: UserRole[] = [
+  'customer',
+  'merchant',
+  'courier',
+  'moderator',
+  'admin',
+  'super_admin',
+];
 
 export const AdminRolesAuditTab: React.FC = () => {
   const {
@@ -43,7 +51,9 @@ export const AdminRolesAuditTab: React.FC = () => {
       ? adminProfiles.filter((u) =>
           [u.fullName, u.email, u.phone, u.role].join(' ').toLowerCase().includes(q)
         )
-      : adminProfiles.filter((u) => isAdminRole(u.role));
+      : adminProfiles.filter(
+          (u) => isAdminRole(u.role) || isContentModeratorRole(u.role)
+        );
     return list.slice(0, 25);
   }, [adminProfiles, userQuery]);
 
@@ -65,9 +75,9 @@ export const AdminRolesAuditTab: React.FC = () => {
               </h2>
               <p className="text-xs text-[#52635B]">
                 {txt(
-                  'تعيين أو سحب صلاحيات Admin و Super Admin محمي على مستوى قاعدة البيانات.',
-                  'Assigning or revoking Admin/Super Admin roles is strictly enforced in Supabase.',
-                  'Attribution des rôles protégée en base de données.'
+                  'مشرف المحتوى يراجع بلاغات التقييمات فقط. صلاحيات Admin و Super Admin محمية في قاعدة البيانات.',
+                  'Content moderators handle review reports only. Admin and Super Admin access is enforced in Supabase.',
+                  'Les modérateurs traitent uniquement les signalements d’avis. Les rôles administratifs sont protégés.'
                 )}
               </p>
             </div>

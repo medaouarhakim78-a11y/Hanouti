@@ -128,14 +128,22 @@ const serviceContent = fs.readFileSync(path.join(rootDir, 'src/services/supabase
 assert(
   serviceContent.includes('sbRequestPasswordReset') &&
     serviceContent.includes('sbUpdatePassword') &&
+    serviceContent.includes('sbSignInWithGoogle') &&
+    serviceContent.includes("provider: 'google'") &&
     serviceContent.includes('resetPasswordForEmail'),
-  'supabaseMarketplace.ts must implement password reset & update'
+  'supabaseMarketplace.ts must implement Google OAuth and password reset & update'
 );
 
 const contextContent = fs.readFileSync(path.join(rootDir, 'src/context/MarketplaceContext.tsx'), 'utf8');
 assert(
   contextContent.includes('PASSWORD_RECOVERY') && contextContent.includes('isActiveAccount'),
   'MarketplaceContext.tsx must handle PASSWORD_RECOVERY and enforce active-account guards'
+);
+assert(
+  contextContent.includes('error_code') &&
+    contextContent.includes('error_description') &&
+    contextContent.includes('replaceState'),
+  'MarketplaceContext.tsx must handle invalid OAuth or recovery callback errors'
 );
 
 // 6. Database schema & Phase 9 SQL hardening checks

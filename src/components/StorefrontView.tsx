@@ -43,7 +43,9 @@ export const StorefrontView: React.FC = () => {
     getStoreDistanceKm,
   } = useMarketplace();
 
-  const store = stores.find((s) => s.id === selectedStoreId) ?? stores[0];
+  const store = selectedStoreId
+    ? stores.find((candidate) => candidate.id === selectedStoreId)
+    : stores[0];
 
   if (isLoadingData && !store) {
     return (
@@ -179,6 +181,35 @@ export const StorefrontView: React.FC = () => {
                 {store.phone}
               </span>
             </p>
+              {(store.openingHoursText || store.supportsPickup || store.supportsDelivery) && (
+                <div className="flex flex-wrap gap-2 text-xs font-semibold">
+                  {store.openingHoursText && (
+                    <span className="rounded-lg border border-[#C59B38]/35 bg-[#FBF6E9] px-3 py-1.5 text-[#8E6B16]">
+                      {store.openingHoursText}
+                    </span>
+                  )}
+                  {store.supportsPickup && (
+                    <span className="rounded-lg border border-[#C59B38]/35 bg-[#FBF6E9] px-3 py-1.5 text-[#8E6B16]">
+                      {getLocalizedText(
+                        language,
+                        'الاستلام من المتجر متاح',
+                        'Store pickup available',
+                        'Retrait en boutique disponible'
+                      )}
+                    </span>
+                  )}
+                  {store.supportsDelivery && (
+                    <span className="rounded-lg border border-[#0B3B2C]/20 bg-[#EBF3EF] px-3 py-1.5 text-[#0B3B2C]">
+                      {getLocalizedText(
+                        language,
+                        'التوصيل متاح',
+                        'Delivery available',
+                        'Livraison disponible'
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">

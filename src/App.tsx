@@ -3,6 +3,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomePage } from './components/HomePage';
+import { ProductCompareTray } from './components/ProductCompareTray';
 import { MarketplaceProvider, useMarketplace } from './context/MarketplaceContext';
 
 const AdminDashboard = lazy(() =>
@@ -13,6 +14,18 @@ const AuthAndAccountView = lazy(() =>
 );
 const CheckoutView = lazy(() =>
   import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView }))
+);
+const HanoutiFindView = lazy(() =>
+  import('./components/HanoutiFindView').then((m) => ({ default: m.HanoutiFindView }))
+);
+const HanoutiLocalView = lazy(() =>
+  import('./components/HanoutiLocalView').then((m) => ({ default: m.HanoutiLocalView }))
+);
+const HanoutiSaverView = lazy(() =>
+  import('./components/HanoutiSaverView').then((m) => ({ default: m.HanoutiSaverView }))
+);
+const FavoritesView = lazy(() =>
+  import('./components/FavoritesView').then((m) => ({ default: m.FavoritesView }))
 );
 const ComplaintCenterView = lazy(() =>
   import('./components/ComplaintCenterView').then((m) => ({ default: m.ComplaintCenterView }))
@@ -51,17 +64,63 @@ const PageSuspenseFallback: React.FC = () => (
   </div>
 );
 
+class MarketplaceErrorBoundary extends React.Component<
+  React.PropsWithChildren,
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('The marketplace UI encountered an unexpected error.', error, info);
+  }
+
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[#FAFBF9] px-4">
+          <section className="max-w-md w-full bg-white border border-[#E2E7E4] rounded-2xl p-8 text-center space-y-4">
+            <h1 className="text-xl font-bold text-[#111C17]">تعذر عرض هذه الصفحة</h1>
+            <p className="text-sm text-[#52635B]">
+              حدث خطأ غير متوقع. يرجى تحديث الصفحة والمحاولة مرة أخرى.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-lg bg-[#0B3B2C] text-white text-sm font-semibold"
+            >
+              تحديث الصفحة
+            </button>
+          </section>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const MarketplaceShell: React.FC = () => {
   const { activePage, toastMessage } = useMarketplace();
 
   const renderPage = () => {
     switch (activePage) {
+      case 'local':
+        return <HanoutiLocalView />;
+      case 'saver':
+        return <HanoutiSaverView />;
       case 'product':
         return <ProductDetailView />;
       case 'storefront':
         return <StorefrontView />;
       case 'checkout':
         return <CheckoutView />;
+      case 'find':
+        return <HanoutiFindView />;
+      case 'favorites':
+        return <FavoritesView />;
       case 'account':
         return <AuthAndAccountView />;
       case 'merchant-dashboard':
@@ -92,6 +151,7 @@ const MarketplaceShell: React.FC = () => {
       </div>
       <Footer />
       <CartDrawer />
+      <ProductCompareTray />
 
       {toastMessage && (
         <div
@@ -108,8 +168,10 @@ const MarketplaceShell: React.FC = () => {
 
 export default function App() {
   return (
-    <MarketplaceProvider>
-      <MarketplaceShell />
-    </MarketplaceProvider>
+    <MarketplaceErrorBoundary>
+      <MarketplaceProvider>
+        <MarketplaceShell />
+      </MarketplaceProvider>
+    </MarketplaceErrorBoundary>
   );
 }

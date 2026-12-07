@@ -113,6 +113,18 @@ export type GeolocationRequestResult =
 
 export const requestCurrentPosition = (): Promise<GeolocationRequestResult> => {
   return new Promise((resolve) => {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      resolve({
+        ok: false,
+        code: 'unsupported',
+        messageAr:
+          'يتطلب تحديد الموقع اتصالاً آمناً HTTPS (أو localhost). افتح الموقع عبر اتصال آمن أو حدد الموقع يدوياً على الخريطة.',
+        messageEn:
+          'Location detection requires a secure HTTPS connection (or localhost). Open the site securely or select your location manually on the map.',
+      });
+      return;
+    }
+
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve({
         ok: false,
@@ -125,64 +137,84 @@ export const requestCurrentPosition = (): Promise<GeolocationRequestResult> => {
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        resolve({
-          ok: true,
-          coords: {
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const coords = {
             lat: Number(position.coords.latitude.toFixed(6)),
             lng: Number(position.coords.longitude.toFixed(6)),
-          },
-          accuracyMeters: position.coords.accuracy,
-        });
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
+          };
+          if (!isValidCoordinates(coords)) {
+            resolve({
+              ok: false,
+              code: 'unknown',
+              messageAr: 'تعذر قراءة إحداثيات موقع صالحة. حدد موقعك يدوياً على الخريطة.',
+              messageEn:
+                'Could not read valid location coordinates. Select your location manually on the map.',
+            });
+            return;
+          }
+          resolve({
+            ok: true,
+            coords,
+            accuracyMeters: position.coords.accuracy,
+          });
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            resolve({
+              ok: false,
+              code: 'permission_denied',
+              messageAr:
+                'تم رفض إذن الوصول إلى الموقع. يمكنك النقر أو سحب المؤشر على الخريطة أو كتابة العنوان يدوياً.',
+              messageEn:
+                'Location permission was denied. You can click/drag the map pin or enter your address manually.',
+            });
+            return;
+          }
+          if (err.code === err.POSITION_UNAVAILABLE) {
+            resolve({
+              ok: false,
+              code: 'position_unavailable',
+              messageAr: 'تعذر التقاط إشارة GPS حالياً. حدد موقعك يدوياً على الخريطة.',
+              messageEn:
+                'GPS signal is currently unavailable. Please pick your location directly on the map.',
+            });
+            return;
+          }
+          if (err.code === err.TIMEOUT) {
+            resolve({
+              ok: false,
+              code: 'timeout',
+              messageAr:
+                'انتهت مهلة تحديد الموقع. حاول مجدداً أو اختر النقطة يدوياً على الخريطة.',
+              messageEn:
+                'Location request timed out. Try again or place the pin manually on the map.',
+            });
+            return;
+          }
           resolve({
             ok: false,
-            code: 'permission_denied',
-            messageAr:
-              'تم رفض إذن الوصول إلى الموقع. يمكنك النقر أو سحب المؤشر على الخريطة أو كتابة العنوان يدوياً.',
-            messageEn:
-              'Location permission was denied. You can click/drag the map pin or enter your address manually.',
+            code: 'unknown',
+            messageAr: 'تعذر قراءة الموقع الجغرافي. يمكنك تحديده يدوياً على الخريطة.',
+            messageEn: 'Could not read geolocation. Please select the pin manually on the map.',
           });
-          return;
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 20000,
+          maximumAge: 30000,
         }
-        if (err.code === err.POSITION_UNAVAILABLE) {
-          resolve({
-            ok: false,
-            code: 'position_unavailable',
-            messageAr:
-              'تعذر التقاط إشارة GPS حالياً. حدد موقعك يدوياً على الخريطة.',
-            messageEn:
-              'GPS signal is currently unavailable. Please pick your location directly on the map.',
-          });
-          return;
-        }
-        if (err.code === err.TIMEOUT) {
-          resolve({
-            ok: false,
-            code: 'timeout',
-            messageAr:
-              'انتهت مهلة تحديد الموقع. حاول مجدداً أو اختر النقطة يدوياً على الخريطة.',
-            messageEn:
-              'Location request timed out. Try again or place the pin manually on the map.',
-          });
-          return;
-        }
-        resolve({
-          ok: false,
-          code: 'unknown',
-          messageAr: 'تعذر قراءة الموقع الجغرافي. يمكنك تحديده يدوياً على الخريطة.',
-          messageEn: 'Could not read geolocation. Please select the pin manually on the map.',
-        });
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 0,
-      }
-    );
+      );
+    } catch {
+      resolve({
+        ok: false,
+        code: 'unknown',
+        messageAr: 'تعذر بدء خدمة تحديد الموقع. تحقق من إعدادات المتصفح أو حدد موقعك يدوياً.',
+        messageEn:
+          'Could not start location detection. Check browser settings or select your location manually.',
+      });
+    }
   });
 };
 

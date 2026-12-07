@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Package,
   Plus,
+  Search,
   ShieldCheck,
   Store as StoreIcon,
   Wrench,
@@ -30,6 +31,8 @@ import { MerchantCatalogTab } from './merchant/MerchantCatalogTab';
 import { MerchantOrdersTab } from './merchant/MerchantOrdersTab';
 import { MerchantOverviewTab } from './merchant/MerchantOverviewTab';
 import { MerchantStoreTab } from './merchant/MerchantStoreTab';
+import { MerchantFindTab } from './merchant/MerchantFindTab';
+import { RegistrationReviewNotice } from './RegistrationReviewNotice';
 import type {
   DashboardTab,
   MerchantAnalyticsData,
@@ -60,6 +63,7 @@ export const MerchantDashboard: React.FC = () => {
     createMerchantStore,
     updateMerchantStore,
     navigateTo,
+    showToast,
   } = useMarketplace();
 
   const txt = (ar: string, en: string, fr: string) => getLocalizedText(language, ar, en, fr);
@@ -497,6 +501,20 @@ export const MerchantDashboard: React.FC = () => {
     );
   }
 
+  if (
+    currentUser.accountStatus !== 'suspended' &&
+    currentUser.registrationStatus &&
+    currentUser.registrationStatus !== 'approved'
+  ) {
+    return (
+      <RegistrationReviewNotice
+        status={currentUser.registrationStatus}
+        reason={currentUser.registrationDecisionReason}
+        language={language}
+      />
+    );
+  }
+
   // Handlers linking Overview / Header buttons to Catalog Form
   const handleOpenAddListing = (type: ListingType) => {
     setEditingListing(null);
@@ -575,6 +593,11 @@ export const MerchantDashboard: React.FC = () => {
       label: txt('إدارة الطلبات', 'Orders', 'Commandes'),
       icon: ClipboardList,
       count: metrics.pendingCount > 0 ? metrics.pendingCount : storeOrders.length,
+    },
+    {
+      id: 'find',
+      label: txt('HANOUTI FIND', 'HANOUTI FIND', 'HANOUTI FIND'),
+      icon: Search,
     },
     {
       id: 'store',
@@ -888,6 +911,10 @@ export const MerchantDashboard: React.FC = () => {
               onAssignCourier={handleAssignCourier}
               onMessageCustomer={handleMessageCustomer}
             />
+          )}
+
+          {activeTab === 'find' && (
+            <MerchantFindTab language={language} store={store} showToast={showToast} />
           )}
 
           {activeTab === 'store' && (

@@ -1,8 +1,28 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { SupabaseConnectionStatus } from '../types/marketplace';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
+const configuredSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
+
+const normalizeSupabaseUrl = (value: string | undefined): string | undefined => {
+  if (!value) return value;
+  try {
+    const url = new URL(value);
+    const path = url.pathname.replace(/\/+$/, '');
+    const restApiSuffix = '/rest/v1';
+    if (path.endsWith(restApiSuffix)) {
+      url.pathname = path.slice(0, -restApiSuffix.length) || '/';
+      url.search = '';
+      url.hash = '';
+      return url.toString().replace(/\/$/, '');
+    }
+  } catch {
+    return value;
+  }
+  return value;
+};
+
+const supabaseUrl = normalizeSupabaseUrl(configuredSupabaseUrl);
 
 export const isSupabaseConfigured = (): boolean => {
   return Boolean(
@@ -90,8 +110,29 @@ export const verifySupabaseConnection = async (): Promise<SupabaseConnectionStat
       client.from('services').select('id', { count: 'exact', head: true }),
     ]);
 
-    const schemaErr = storesRes.error || productsRes.error || servicesRes.error;
-    if (schemaErr) {
+    const failedTable = [
+      { table: 'stores', error: storesRes.error },
+      { table: 'products', error: productsRes.error },
+      { table: 'services', error: servicesRes.error },
+    ].find((result) => result.error);
+
+    if (failedTable?.error) {
+      const { table, error } = failedTable;
+      const reason =
+        error.code === 'PGRST205' || error.code === '42P01'
+          ? 'the required table is missing or not exposed in the PostgREST schema cache'
+          : error.code === '42501'
+            ? 'the API role lacks SELECT permission for the required table'
+            : 'the required table query failed';
+      const details = [
+        error.message,
+        error.details,
+        error.hint,
+        error.code ? `code: ${error.code}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' — ');
+
       return {
         checked: true,
         configured: true,
@@ -99,7 +140,9 @@ export const verifySupabaseConnection = async (): Promise<SupabaseConnectionStat
         schemaReady: false,
         connected: false,
         urlHost,
-        error: `Supabase reachable, but schema is incomplete: ${schemaErr.message}`,
+        error: `Supabase is reachable, but ${reason}: public.${table}. ${
+          details || 'No error details were returned.'
+        }`,
       };
     }
 

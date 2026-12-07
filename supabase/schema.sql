@@ -10,7 +10,7 @@ create extension if not exists "postgis";
 -- 1. PROFILES (1:1 with auth.users)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
-  role text not null check (role in ('customer', 'merchant', 'courier', 'admin', 'super_admin')) default 'customer',
+  role text not null check (role in ('customer', 'merchant', 'courier', 'moderator', 'admin', 'super_admin')) default 'customer',
   account_status text not null default 'active' check (account_status in ('active', 'suspended')),
   suspension_reason text,
   suspended_at timestamptz,
@@ -40,8 +40,8 @@ create table if not exists public.customers (
 create table if not exists public.merchants (
   id uuid primary key references public.profiles(id) on delete cascade,
   business_phone text not null default '',
-  is_approved boolean not null default true,
-  approval_status text not null default 'approved' check (approval_status in ('pending', 'approved', 'rejected', 'suspended')),
+  is_approved boolean not null default false,
+  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'rejected', 'suspended')),
   decision_reason text,
   reviewed_by uuid references public.profiles(id) on delete set null,
   reviewed_at timestamptz,
@@ -54,7 +54,11 @@ create table if not exists public.couriers (
   vehicle_type text not null default 'motorcycle' check (vehicle_type in ('motorcycle', 'car', 'van', 'bicycle')),
   wilaya text not null default '02 - الشلف',
   commune text not null default 'الشلف وسط',
-  is_available boolean not null default true,
+  is_available boolean not null default false,
+  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'rejected')),
+  decision_reason text,
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
   current_latitude double precision check (current_latitude is null or (current_latitude between -90 and 90)),
   current_longitude double precision check (current_longitude is null or (current_longitude between -180 and 180)),
   location_consent_at timestamptz,
@@ -82,8 +86,8 @@ create table if not exists public.stores (
   review_count integer not null default 0,
   is_verified boolean not null default false,
   is_popular boolean not null default false,
-  is_active boolean not null default true,
-  approval_status text not null default 'approved' check (approval_status in ('pending', 'approved', 'rejected', 'suspended')),
+  is_active boolean not null default false,
+  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'rejected', 'suspended')),
   decision_reason text,
   reviewed_by uuid references public.profiles(id) on delete set null,
   reviewed_at timestamptz,
@@ -94,6 +98,7 @@ create table if not exists public.stores (
 create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
   store_id uuid not null references public.stores(id) on delete cascade,
+  internal_code text unique,
   title_ar text not null,
   title_en text not null,
   description_ar text not null default '',
@@ -101,6 +106,9 @@ create table if not exists public.products (
   category_id text not null,
   price_dzd integer not null check (price_dzd > 0),
   original_price_dzd integer check (original_price_dzd is null or original_price_dzd > 0),
+  purchase_price_dzd integer check (purchase_price_dzd is null or purchase_price_dzd >= 0),
+  unit_label text,
+  reorder_level integer not null default 5 check (reorder_level >= 0),
   stock integer not null default 1 check (stock >= 0),
   image_url text,
   illustration_key text,
@@ -298,6 +306,21 @@ create table if not exists public.notifications (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.expenses (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  amount integer not null check (amount >= 0),
+  description text,
+  category text not null check (category in ('store', 'delivery', 'equipment', 'other')),
+  date date not null default current_date,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_expenses_created_by_date
+  on public.expenses(created_by, date desc);
+
 -- Helpful Indexes
 create index if not exists idx_stores_owner on public.stores(owner_id);
 create index if not exists idx_products_store on public.products(store_id);
@@ -377,6 +400,7 @@ create table if not exists public.admin_audit_logs (
 
 create index if not exists idx_profiles_role_status on public.profiles(role, account_status, created_at desc);
 create index if not exists idx_stores_approval_status on public.stores(approval_status, is_active, created_at desc);
+create index if not exists idx_couriers_approval_status on public.couriers(approval_status, created_at desc);
 create index if not exists idx_products_moderation_status on public.products(moderation_status, is_active, created_at desc);
 create index if not exists idx_services_moderation_status on public.services(moderation_status, is_active, created_at desc);
 create index if not exists idx_categories_sort on public.categories(is_active, sort_order asc, id asc);
@@ -384,8 +408,185 @@ create index if not exists idx_admin_audit_logs_created on public.admin_audit_lo
 create index if not exists idx_admin_audit_logs_entity on public.admin_audit_logs(entity_type, entity_id, created_at desc);
 
 -- ============================================================================
--- HELPER SECURITY FUNCTIONS
+-- 14. SUPPLIERS (موردون)
 -- ============================================================================
+create table if not exists public.suppliers (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  phone text not null default '',
+  address text not null default '',
+  outstanding_amount integer not null default 0 check (outstanding_amount >= 0),
+  notes text,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 14B. PRODUCT-SUPPLIER JUNCTION (المنتجات التي يوفرها كل مورد)
+create table if not exists public.product_suppliers (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  supplier_id uuid not null references public.suppliers(id) on delete cascade,
+  is_primary boolean not null default false,
+  supplier_product_code text,
+  created_at timestamptz not null default now(),
+  unique(product_id, supplier_id)
+);
+
+create index if not exists idx_product_suppliers_product on public.product_suppliers(product_id);
+create index if not exists idx_product_suppliers_supplier on public.product_suppliers(supplier_id);
+
+create table if not exists public.purchase_invoices (
+  id text primary key,
+  supplier_id uuid not null references public.suppliers(id) on delete restrict,
+  store_id uuid not null references public.stores(id) on delete restrict,
+  invoice_number text not null,
+  invoice_date timestamptz not null default now(),
+  subtotal_dzd integer not null check (subtotal_dzd >= 0),
+  tax_dzd integer not null default 0 check (tax_dzd >= 0),
+  total_dzd integer not null check (total_dzd >= 0),
+  paid_dzd integer not null default 0 check (paid_dzd >= 0),
+  remaining_dzd integer not null check (remaining_dzd >= 0),
+  status text not null default 'draft' check (status in ('draft', 'confirmed', 'paid', 'cancelled')),
+  notes text,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_purchase_invoices_supplier on public.purchase_invoices(supplier_id);
+create index if not exists idx_purchase_invoices_store on public.purchase_invoices(store_id);
+create index if not exists idx_purchase_invoices_status on public.purchase_invoices(status);
+create index if not exists idx_purchase_invoices_date on public.purchase_invoices(invoice_date desc);
+create unique index if not exists idx_purchase_invoices_number on public.purchase_invoices(store_id, invoice_number);
+
+create table if not exists public.purchase_invoice_items (
+  id uuid primary key default gen_random_uuid(),
+  purchase_invoice_id text not null references public.purchase_invoices(id) on delete cascade,
+  product_id uuid not null references public.products(id) on delete restrict,
+  quantity integer not null check (quantity > 0),
+  unit_price_dzd integer not null check (unit_price_dzd >= 0),
+  line_total_dzd integer not null check (line_total_dzd >= 0),
+  received_qty integer not null default 0 check (received_qty >= 0),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_purchase_invoice_items_invoice on public.purchase_invoice_items(purchase_invoice_id);
+create index if not exists idx_purchase_invoice_items_product on public.purchase_invoice_items(product_id);
+
+-- 16. STOCK MOVEMENTS (سجل حركة المخزون)
+create table if not exists public.stock_movements (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  store_id uuid not null references public.stores(id) on delete cascade,
+  movement_type text not null check (movement_type in ('in', 'out', 'adjustment', 'return')),
+  quantity_delta integer not null,
+  previous_stock integer not null check (previous_stock >= 0),
+  new_stock integer not null check (new_stock >= 0),
+  reference_type text check (reference_type in ('purchase', 'sale', 'return', 'count_adjustment', 'manual')),
+  reference_id text,
+  reason text,
+  recorded_by uuid references public.profiles(id) on delete set null,
+  recorded_at timestamptz not null default now()
+);
+
+create index if not exists idx_stock_movements_product on public.stock_movements(product_id);
+create index if not exists idx_stock_movements_store on public.stock_movements(store_id);
+create index if not exists idx_stock_movements_created on public.stock_movements(recorded_at desc);
+create index if not exists idx_stock_movements_type on public.stock_movements(movement_type);
+
+-- 17. STOCK COUNTS (جلسات الجرد)
+create table if not exists public.stock_counts (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id) on delete cascade,
+  count_date timestamptz not null default now(),
+  status text not null default 'open' check (status in ('open', 'completed', 'cancelled')),
+  notes text,
+  counted_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_stock_counts_store on public.stock_counts(store_id);
+create index if not exists idx_stock_counts_date on public.stock_counts(count_date desc);
+
+-- 17B. STOCK COUNT ITEMS (أصناف الجرد)
+create table if not exists public.stock_count_items (
+  id uuid primary key default gen_random_uuid(),
+  stock_count_id uuid not null references public.stock_counts(id) on delete cascade,
+  product_id uuid not null references public.products(id) on delete cascade,
+  expected_qty integer not null check (expected_qty >= 0),
+  counted_qty integer not null check (counted_qty >= 0),
+  difference_qty integer not null,
+  variance_reason text,
+  adjusted boolean not null default false,
+  adjusted_by uuid references public.profiles(id) on delete set null,
+  adjusted_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique(stock_count_id, product_id)
+);
+
+create index if not exists idx_stock_count_items_count on public.stock_count_items(stock_count_id);
+create index if not exists idx_stock_count_items_product on public.stock_count_items(product_id);
+
+-- Outstanding amount sync function for suppliers
+create or replace function public.update_supplier_outstanding(p_supplier_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.suppliers
+  set outstanding_amount = coalesce((
+    select sum(remaining_dzd)
+    from public.purchase_invoices
+    where supplier_id = p_supplier_id and status in ('confirmed', 'paid')
+  ), 0),
+  updated_at = now()
+  where id = p_supplier_id;
+end;
+$$;
+
+-- Safe delete trigger: prevent product deletion if referenced in historical orders
+create or replace function public.protect_product_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if exists (select 1 from public.order_items oi where oi.product_id = old.id limit 1) then
+    raise exception 'لا يمكن حذف المنتج لأنه مرتبط بطلبات تاريخية. Cette suppression est interdite.';
+  end if;
+  return old;
+end;
+$$;
+
+drop trigger if exists trg_protect_product_delete on public.products;
+create trigger trg_protect_product_delete
+  before delete on public.products
+  for each row execute function public.protect_product_delete();
+
+-- Safe delete trigger: prevent category deletion if linked to products
+create or replace function public.protect_category_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if exists (select 1 from public.products p where p.category_id = old.id limit 1) then
+    raise exception 'لا يمكن حذف التصنيف لأنه مرتبط بمنتجات موجودة. Cette suppression est interdite.';
+  end if;
+  return old;
+end;
+$$;
+
+drop trigger if exists trg_protect_category_delete on public.categories;
+create trigger trg_protect_category_delete
+  before delete on public.categories
+  for each row execute function public.protect_category_delete();
 
 create or replace function public.is_admin()
 returns boolean
@@ -398,6 +599,21 @@ as $$
     select 1 from public.profiles
     where id = auth.uid()
       and role in ('admin', 'super_admin')
+      and account_status = 'active'
+  );
+$$;
+
+create or replace function public.is_content_moderator()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid()
+      and role = 'moderator'
       and account_status = 'active'
   );
 $$;
@@ -425,9 +641,21 @@ security definer
 set search_path = public
 as $$
   select exists (
-    select 1 from public.profiles
-    where id = auth.uid()
-      and account_status = 'active'
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.account_status = 'active'
+      and (
+        (p.role = 'merchant' and exists (
+          select 1 from public.merchants m
+          where m.id = p.id and m.approval_status = 'approved'
+        ))
+        or (p.role = 'courier' and exists (
+          select 1 from public.couriers c
+          where c.id = p.id and c.approval_status = 'approved'
+        ))
+        or p.role not in ('merchant', 'courier')
+      )
   );
 $$;
 
@@ -519,12 +747,12 @@ begin
     if v_vehicle not in ('motorcycle', 'car', 'van', 'bicycle') then
       v_vehicle := 'motorcycle';
     end if;
-    insert into public.couriers (id, vehicle_type, wilaya, commune, is_available)
-    values (new.id, v_vehicle, v_wilaya, v_commune, true)
+    insert into public.couriers (id, vehicle_type, wilaya, commune, is_available, approval_status)
+    values (new.id, v_vehicle, v_wilaya, v_commune, false, 'pending')
     on conflict (id) do nothing;
   elsif v_role = 'merchant' then
-    insert into public.merchants (id, business_phone)
-    values (new.id, v_phone)
+    insert into public.merchants (id, business_phone, is_approved, approval_status)
+    values (new.id, v_phone, false, 'pending')
     on conflict (id) do nothing;
 
     if coalesce(trim(new.raw_user_meta_data->>'store_name_ar'), '') <> '' then
@@ -538,7 +766,9 @@ begin
         wilaya,
         commune,
         address,
-        phone
+        phone,
+        is_active,
+        approval_status
       )
       values (
         new.id,
@@ -550,7 +780,9 @@ begin
         v_wilaya,
         v_commune,
         coalesce(new.raw_user_meta_data->>'store_address', v_commune),
-        v_phone
+        v_phone,
+        false,
+        'pending'
       );
     end if;
   end if;
@@ -1253,17 +1485,60 @@ declare
   v_caller uuid := auth.uid();
   v_old_status text;
   v_review public.reviews;
+  v_report public.review_reports;
   v_target_report_status text;
 begin
-  if not public.is_admin() then
-    raise exception 'Administrator privileges required';
+  if not public.is_admin() and not public.is_content_moderator() then
+    raise exception 'Content moderation privileges required';
   end if;
 
   if p_status not in ('published', 'hidden', 'removed') then
     raise exception 'Invalid moderation status';
   end if;
 
-  select status into v_old_status from public.reviews where id = p_review_id;
+  select status into v_old_status
+  from public.reviews
+  where id = p_review_id
+  for update;
+
+  if not found then
+    raise exception 'Review not found';
+  end if;
+
+  if public.is_content_moderator() and not public.is_admin() then
+    if p_report_id is null or p_status not in ('published', 'hidden') then
+      raise exception 'Content moderators can only handle reported reviews';
+    end if;
+
+    if p_status = 'published' and v_old_status <> 'published' then
+      raise exception 'Content moderators cannot restore hidden reviews';
+    end if;
+
+    if p_status = 'hidden'
+       and p_report_status is not null
+       and p_report_status <> 'action_taken' then
+      raise exception 'Invalid report resolution for content moderator';
+    end if;
+
+    if p_status = 'published'
+       and p_report_status is not null
+       and p_report_status not in ('dismissed', 'reviewed') then
+      raise exception 'Invalid report resolution for content moderator';
+    end if;
+
+    select * into v_report
+    from public.review_reports
+    where id = p_report_id
+    for update;
+
+    if not found then
+      raise exception 'Pending report not found for this review';
+    end if;
+
+    if v_report.review_id <> p_review_id or v_report.status <> 'pending' then
+      raise exception 'Pending report not found for this review';
+    end if;
+  end if;
 
   update public.reviews
   set
@@ -1313,6 +1588,56 @@ begin
   );
 
   return v_review;
+end;
+$$;
+
+create or replace function public.dismiss_hanouti_review_report(
+  p_report_id uuid,
+  p_admin_note text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_report public.review_reports;
+begin
+  if not public.is_admin() and not public.is_content_moderator() then
+    raise exception 'Content moderation privileges required';
+  end if;
+
+  select * into v_report
+  from public.review_reports
+  where id = p_report_id
+  for update;
+
+  if not found then
+    raise exception 'Pending review report not found';
+  end if;
+
+  if v_report.status <> 'pending' then
+    raise exception 'Pending review report not found';
+  end if;
+
+  update public.review_reports
+  set
+    status = 'dismissed',
+    admin_note = nullif(trim(coalesce(p_admin_note, '')), ''),
+    resolved_by = auth.uid(),
+    resolved_at = now()
+  where id = p_report_id;
+
+  perform public.log_admin_action(
+    'dismiss_review_report',
+    'review_report',
+    p_report_id::text,
+    'تم رفض بلاغ تقييم',
+    'Dismissed review report',
+    p_admin_note,
+    jsonb_build_object('status', v_report.status),
+    jsonb_build_object('status', 'dismissed')
+  );
 end;
 $$;
 
@@ -1369,7 +1694,7 @@ declare
 begin
   for v_admin in
     select id from public.profiles
-    where role in ('admin', 'super_admin')
+    where role in ('moderator', 'admin', 'super_admin')
       and account_status = 'active'
   loop
     insert into public.notifications (
@@ -1566,11 +1891,12 @@ begin
     coalesce(c.vehicle_type, 'motorcycle') as vehicle_type,
     coalesce(c.is_available, true) as is_available
   from public.profiles p
-  left join public.couriers c on c.id = p.id
+  join public.couriers c on c.id = p.id
   where p.role = 'courier'
     and p.account_status = 'active'
+    and c.approval_status = 'approved'
     and (p_wilaya is null or p_wilaya = '' or coalesce(c.wilaya, p.wilaya) = p_wilaya)
-  order by coalesce(c.is_available, true) desc, p.full_name asc;
+  order by c.is_available desc, p.full_name asc;
 end;
 $$;
 
@@ -1912,6 +2238,7 @@ alter table public.complaints enable row level security;
 alter table public.reviews enable row level security;
 alter table public.review_reports enable row level security;
 alter table public.notifications enable row level security;
+alter table public.expenses enable row level security;
 
 alter table public.categories enable row level security;
 alter table public.admin_audit_logs enable row level security;
@@ -1942,12 +2269,12 @@ $$;
 drop policy if exists "profiles_update_self" on public.profiles;
 create policy "profiles_update_self" on public.profiles
   for update using (
-    (auth.uid() = id and public.is_account_active())
+    (auth.uid() = id and account_status = 'active')
     or public.is_admin()
   )
   with check (
     public.is_super_admin()
-    or (auth.uid() = id and public.is_account_active() and role = public.current_user_role())
+    or (auth.uid() = id and account_status = 'active' and role = public.current_user_role())
     or public.is_admin()
   );
 
@@ -1992,6 +2319,37 @@ create policy "customers_update_own" on public.customers
   with check (auth.uid() = id and public.is_account_active());
 
 -- MERCHANTS
+create or replace function public.protect_merchant_registration_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_admin() then
+    if tg_op = 'INSERT' then
+      new.is_approved := false;
+      new.approval_status := 'pending';
+      new.decision_reason := null;
+      new.reviewed_by := null;
+      new.reviewed_at := null;
+    else
+      new.is_approved := old.is_approved;
+      new.approval_status := old.approval_status;
+      new.decision_reason := old.decision_reason;
+      new.reviewed_by := old.reviewed_by;
+      new.reviewed_at := old.reviewed_at;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_merchant_registration_fields on public.merchants;
+create trigger trg_protect_merchant_registration_fields
+  before insert or update on public.merchants
+  for each row execute function public.protect_merchant_registration_fields();
+
 drop policy if exists "merchants_select_own_or_admin" on public.merchants;
 create policy "merchants_select_own_or_admin" on public.merchants
   for select using (auth.uid() = id or public.is_admin());
@@ -2001,15 +2359,59 @@ create policy "merchants_insert_own" on public.merchants
   for insert with check (
     auth.uid() = id
     and public.current_user_role() = 'merchant'
-    and public.is_account_active()
+    and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
   );
 
 drop policy if exists "merchants_update_own_or_admin" on public.merchants;
 create policy "merchants_update_own_or_admin" on public.merchants
-  for update using ((auth.uid() = id and public.is_account_active()) or public.is_admin())
-  with check ((auth.uid() = id and public.is_account_active()) or public.is_admin());
+  for update using (
+    (
+      auth.uid() = id
+      and public.current_user_role() = 'merchant'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  )
+  with check (
+    (
+      auth.uid() = id
+      and public.current_user_role() = 'merchant'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  );
 
 -- COURIERS
+create or replace function public.protect_courier_registration_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_admin() then
+    if tg_op = 'INSERT' then
+      new.approval_status := 'pending';
+      new.is_available := false;
+      new.decision_reason := null;
+      new.reviewed_by := null;
+      new.reviewed_at := null;
+    else
+      new.approval_status := old.approval_status;
+      new.decision_reason := old.decision_reason;
+      new.reviewed_by := old.reviewed_by;
+      new.reviewed_at := old.reviewed_at;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_courier_registration_fields on public.couriers;
+create trigger trg_protect_courier_registration_fields
+  before insert or update on public.couriers
+  for each row execute function public.protect_courier_registration_fields();
+
 drop policy if exists "couriers_select_own_or_admin" on public.couriers;
 create policy "couriers_select_own_or_admin" on public.couriers
   for select using (auth.uid() = id or public.is_admin());
@@ -2019,13 +2421,27 @@ create policy "couriers_insert_own" on public.couriers
   for insert with check (
     auth.uid() = id
     and public.current_user_role() = 'courier'
-    and public.is_account_active()
+    and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
   );
 
 drop policy if exists "couriers_update_own_or_admin" on public.couriers;
 create policy "couriers_update_own_or_admin" on public.couriers
-  for update using ((auth.uid() = id and public.is_account_active()) or public.is_admin())
-  with check ((auth.uid() = id and public.is_account_active()) or public.is_admin());
+  for update using (
+    (
+      auth.uid() = id
+      and public.current_user_role() = 'courier'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  )
+  with check (
+    (
+      auth.uid() = id
+      and public.current_user_role() = 'courier'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  );
 
 -- STORES
 drop policy if exists "stores_public_read" on public.stores;
@@ -2041,7 +2457,7 @@ create policy "stores_insert_owner" on public.stores
   for insert with check (
     auth.uid() = owner_id
     and public.current_user_role() = 'merchant'
-    and public.is_account_active()
+    and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
   );
 
 create or replace function public.protect_store_insert_columns()
@@ -2056,7 +2472,8 @@ begin
     new.is_popular := false;
     new.rating := 0.0;
     new.review_count := 0;
-    new.approval_status := 'approved';
+    new.is_active := false;
+    new.approval_status := 'pending';
     new.decision_reason := null;
     new.reviewed_by := null;
     new.reviewed_at := null;
@@ -2102,8 +2519,22 @@ create trigger trg_protect_store_privileged_columns
 
 drop policy if exists "stores_update_owner_or_admin" on public.stores;
 create policy "stores_update_owner_or_admin" on public.stores
-  for update using ((auth.uid() = owner_id and public.is_account_active()) or public.is_admin())
-  with check ((auth.uid() = owner_id and public.is_account_active()) or public.is_admin());
+  for update using (
+    (
+      auth.uid() = owner_id
+      and public.current_user_role() = 'merchant'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  )
+  with check (
+    (
+      auth.uid() = owner_id
+      and public.current_user_role() = 'merchant'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.account_status = 'active')
+    )
+    or public.is_admin()
+  );
 
 -- PRODUCTS
 drop policy if exists "products_public_read" on public.products;
@@ -2634,6 +3065,14 @@ create policy "reviews_public_read" on public.reviews
     status = 'published'
     or auth.uid() = author_id
     or public.is_admin()
+    or (
+      public.is_content_moderator()
+      and exists (
+        select 1 from public.review_reports rr
+        where rr.review_id = reviews.id
+          and rr.status = 'pending'
+      )
+    )
   );
 
 drop policy if exists "reviews_insert_authenticated" on public.reviews;
@@ -2666,7 +3105,11 @@ create policy "reviews_delete_admin" on public.reviews
 drop policy if exists "review_reports_select_own_or_admin" on public.review_reports;
 create policy "review_reports_select_own_or_admin" on public.review_reports
   for select to authenticated
-  using (auth.uid() = reporter_id or public.is_admin());
+  using (
+    auth.uid() = reporter_id
+    or public.is_admin()
+    or (public.is_content_moderator() and status = 'pending')
+  );
 
 drop policy if exists "review_reports_insert_authenticated" on public.review_reports;
 create policy "review_reports_insert_authenticated" on public.review_reports
@@ -2706,6 +3149,28 @@ create policy "notifications_update_own" on public.notifications
 drop policy if exists "notifications_delete_own" on public.notifications;
 create policy "notifications_delete_own" on public.notifications
   for delete using (auth.uid() = user_id);
+
+-- EXPENSES
+drop policy if exists "expenses_owner_or_admin_select" on public.expenses;
+create policy "expenses_owner_or_admin_select" on public.expenses
+  for select to authenticated
+  using (created_by = auth.uid() or public.is_admin());
+
+drop policy if exists "expenses_owner_or_admin_insert" on public.expenses;
+create policy "expenses_owner_or_admin_insert" on public.expenses
+  for insert to authenticated
+  with check (created_by = auth.uid() or public.is_admin());
+
+drop policy if exists "expenses_owner_or_admin_update" on public.expenses;
+create policy "expenses_owner_or_admin_update" on public.expenses
+  for update to authenticated
+  using (created_by = auth.uid() or public.is_admin())
+  with check (created_by = auth.uid() or public.is_admin());
+
+drop policy if exists "expenses_owner_or_admin_delete" on public.expenses;
+create policy "expenses_owner_or_admin_delete" on public.expenses
+  for delete to authenticated
+  using (created_by = auth.uid() or public.is_admin());
 
 -- ============================================================================
 -- SUPABASE STORAGE BUCKETS & RLS
@@ -2967,7 +3432,7 @@ begin
     return new;
   end if;
 
-  if auth.uid() = old.id and not public.is_account_active() and not public.is_admin() then
+  if auth.uid() = old.id and old.account_status <> 'active' and not public.is_admin() then
     raise exception 'Suspended accounts cannot modify profile settings';
   end if;
 
@@ -3350,7 +3815,7 @@ begin
     raise exception 'Super Admin privileges required to change user roles';
   end if;
 
-  if p_new_role not in ('customer', 'merchant', 'courier', 'admin', 'super_admin') then
+  if p_new_role not in ('customer', 'merchant', 'courier', 'moderator', 'admin', 'super_admin') then
     raise exception 'Invalid target role';
   end if;
 
@@ -3511,6 +3976,101 @@ begin
   return v_updated;
 end;
 $$;
+
+create or replace function public.admin_review_courier(
+  p_courier_id uuid,
+  p_decision text,
+  p_reason text default ''
+)
+returns public.couriers
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_caller uuid := auth.uid();
+  v_courier public.couriers;
+  v_updated public.couriers;
+  v_full_name text;
+  v_reason text := trim(coalesce(p_reason, ''));
+begin
+  if not public.is_admin() then
+    raise exception 'Administrator privileges required';
+  end if;
+
+  if p_decision not in ('pending', 'approved', 'rejected') then
+    raise exception 'Invalid courier registration decision';
+  end if;
+
+  if p_decision = 'rejected' and length(v_reason) < 3 then
+    raise exception 'A clear reason (min 3 characters) is required when rejecting a courier';
+  end if;
+
+  select c, p.full_name
+  into v_courier, v_full_name
+  from public.couriers c
+  join public.profiles p on p.id = c.id
+  where c.id = p_courier_id and p.role = 'courier'
+  for update of c;
+
+  if not found then
+    raise exception 'Courier registration not found';
+  end if;
+
+  update public.couriers
+  set
+    approval_status = p_decision,
+    is_available = false,
+    decision_reason = nullif(v_reason, ''),
+    reviewed_by = v_caller,
+    reviewed_at = now()
+  where id = p_courier_id
+  returning * into v_updated;
+
+  insert into public.notifications (user_id, title_ar, title_en, body_ar, body_en, type, reference_id)
+  values (
+    p_courier_id,
+    case p_decision
+      when 'approved' then 'تم اعتماد تسجيلك كعامل توصيل'
+      when 'rejected' then 'لم تتم الموافقة على تسجيلك كعامل توصيل'
+      else 'تم تحديث حالة تسجيلك كعامل توصيل'
+    end,
+    case p_decision
+      when 'approved' then 'Courier Registration Approved'
+      when 'rejected' then 'Courier Registration Not Approved'
+      else 'Courier Registration Updated'
+    end,
+    case
+      when v_reason <> '' then 'ملاحظة الإدارة: ' || v_reason
+      when p_decision = 'approved' then 'يمكنك الآن فتح بوابة عامل التوصيل وتفعيل حالة التوفر عند الاستعداد.'
+      else 'تم تحديث حالة طلب التسجيل من طرف الإدارة.'
+    end,
+    case
+      when v_reason <> '' then 'Admin note: ' || v_reason
+      when p_decision = 'approved' then 'You can now open the Courier Portal and turn on availability when ready.'
+      else 'Your registration status was updated by platform administration.'
+    end,
+    'system',
+    p_courier_id::text
+  );
+
+  perform public.log_admin_action(
+    'review_courier_' || p_decision,
+    'user',
+    p_courier_id::text,
+    'مراجعة تسجيل عامل التوصيل "' || coalesce(v_full_name, '') || '" -> ' || p_decision,
+    'Reviewed courier registration for "' || coalesce(v_full_name, '') || '" -> ' || p_decision,
+    v_reason,
+    jsonb_build_object('approval_status', v_courier.approval_status),
+    jsonb_build_object('approval_status', v_updated.approval_status)
+  );
+
+  return v_updated;
+end;
+$$;
+
+revoke all on function public.admin_review_courier(uuid, text, text) from public;
+grant execute on function public.admin_review_courier(uuid, text, text) to authenticated;
 
 create or replace function public.admin_moderate_listing(
   p_item_type text,
@@ -3772,6 +4332,24 @@ begin
     raise exception 'Order not found';
   end if;
 
+  if p_status is null or p_status not in ('new', 'pending', 'confirmed', 'preparing', 'ready', 'shipped', 'delivered', 'cancelled') then
+    raise exception 'Invalid order status';
+  end if;
+
+  if v_old.status = p_status then
+    raise exception 'Order already has the requested status';
+  end if;
+
+  if not (
+    (v_old.status in ('new', 'pending') and p_status in ('confirmed', 'cancelled'))
+    or (v_old.status = 'confirmed' and p_status in ('preparing', 'ready'))
+    or (v_old.status = 'preparing' and p_status = 'ready')
+    or (v_old.status = 'ready' and p_status = 'shipped')
+    or (v_old.status = 'shipped' and p_status = 'delivered')
+  ) and length(trim(coalesce(p_reason, ''))) < 3 then
+    raise exception 'A reason of at least 3 characters is required for this order status override';
+  end if;
+
   update public.orders
   set status = p_status
   where id = p_order_id
@@ -3870,4 +4448,15 @@ revoke all on function public.protect_message_columns() from public, anon, authe
 revoke all on function public.on_message_inserted_notify() from public, anon, authenticated;
 revoke all on function public.protect_profile_role_and_status() from public, anon, authenticated;
 revoke all on function public.protect_listing_moderation_columns() from public, anon, authenticated;
+
+-- Public catalog reads are further restricted by the RLS policies above.
+grant usage on schema public to anon, authenticated;
+grant select on table public.stores, public.products, public.services to anon, authenticated;
+grant insert on table public.stores to authenticated;
+revoke all on function public.is_content_moderator() from public;
+grant execute on function public.is_content_moderator() to anon, authenticated;
+revoke all on function public.moderate_hanouti_review(uuid, text, text, uuid, text) from public, anon;
+grant execute on function public.moderate_hanouti_review(uuid, text, text, uuid, text) to authenticated;
+revoke all on function public.dismiss_hanouti_review_report(uuid, text) from public, anon;
+grant execute on function public.dismiss_hanouti_review_report(uuid, text) to authenticated;
 

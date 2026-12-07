@@ -62,6 +62,16 @@ export const MerchantStoreTab: React.FC<MerchantStoreTabProps> = ({
       ? { lat: store.latitude, lng: store.longitude }
       : null
   );
+  const [supportsDelivery, setSupportsDelivery] = useState(store.supportsDelivery ?? true);
+  const [supportsPickup, setSupportsPickup] = useState(store.supportsPickup ?? false);
+  const [pickupInstructions, setPickupInstructions] = useState(store.pickupInstructions ?? '');
+  const [pickupLeadTimeMinutes, setPickupLeadTimeMinutes] = useState(
+    String(store.pickupLeadTimeMinutes ?? 30)
+  );
+  const [deliveryRadiusKm, setDeliveryRadiusKm] = useState(
+    store.deliveryRadiusKm ? String(store.deliveryRadiusKm) : ''
+  );
+  const [openingHoursText, setOpeningHoursText] = useState(store.openingHoursText ?? '');
   const [uploadingCover, setUploadingCover] = useState(false);
   const [storeFormMsg, setStoreFormMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -85,6 +95,12 @@ export const MerchantStoreTab: React.FC<MerchantStoreTabProps> = ({
     } else {
       setStoreCoords(null);
     }
+    setSupportsDelivery(store.supportsDelivery ?? true);
+    setSupportsPickup(store.supportsPickup ?? false);
+    setPickupInstructions(store.pickupInstructions ?? '');
+    setPickupLeadTimeMinutes(String(store.pickupLeadTimeMinutes ?? 30));
+    setDeliveryRadiusKm(store.deliveryRadiusKm ? String(store.deliveryRadiusKm) : '');
+    setOpeningHoursText(store.openingHoursText ?? '');
   }, [store]);
 
   const handleCoverFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -146,6 +162,14 @@ export const MerchantStoreTab: React.FC<MerchantStoreTabProps> = ({
         coverImage: storeCoverImage,
         latitude: storeCoords?.lat ?? null,
         longitude: storeCoords?.lng ?? null,
+        supportsDelivery,
+        supportsPickup,
+        pickupInstructions,
+        pickupLeadTimeMinutes: Math.max(0, Number(pickupLeadTimeMinutes) || 30),
+        deliveryRadiusKm: deliveryRadiusKm.trim()
+          ? Math.max(1, Number(deliveryRadiusKm) || 1)
+          : undefined,
+        openingHoursText,
       });
 
       if (res.ok) {
@@ -178,6 +202,7 @@ export const MerchantStoreTab: React.FC<MerchantStoreTabProps> = ({
           <div className="text-xs font-semibold text-[#8E6B16]">
             {txt('حالة المتجر الحالية', 'Current Store Status', 'Statut de la boutique')}
           </div>
+
           <div className="text-lg font-bold text-[#111C17]">
             {storeStatusLabel} · {verificationLabel}
           </div>
@@ -221,6 +246,81 @@ export const MerchantStoreTab: React.FC<MerchantStoreTabProps> = ({
             'Profil, contact et localisation GPS'
           )}
         </h2>
+
+        <div className="p-4 sm:p-5 rounded-xl bg-[#FAFBF9] border border-[#E2E7E4] space-y-4">
+          <h3 className="text-sm font-bold text-[#111C17]">
+            {txt('خدمات المتجر المحلي', 'Local Store Services', 'Services de la boutique locale')}
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-center gap-2 text-sm font-semibold text-[#111C17]">
+              <input
+                type="checkbox"
+                checked={supportsDelivery}
+                onChange={(e) => setSupportsDelivery(e.target.checked)}
+                className="h-4 w-4 accent-[#0B3B2C]"
+              />
+              {txt('تقديم التوصيل', 'Offers delivery', 'Propose la livraison')}
+            </label>
+            <label className="flex items-center gap-2 text-sm font-semibold text-[#111C17]">
+              <input
+                type="checkbox"
+                checked={supportsPickup}
+                onChange={(e) => setSupportsPickup(e.target.checked)}
+                className="h-4 w-4 accent-[#0B3B2C]"
+              />
+              {txt('الاستلام من المتجر', 'Pickup available', 'Retrait en boutique')}
+            </label>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                {txt('ساعات العمل', 'Opening hours', 'Horaires')}
+              </label>
+              <input
+                type="text"
+                value={openingHoursText}
+                onChange={(e) => setOpeningHoursText(e.target.value)}
+                placeholder={txt('السبت–الخميس، 09:00–18:00', 'Sat–Thu, 09:00–18:00', 'Sam–Jeu, 09:00–18:00')}
+                className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                {txt('نطاق التوصيل (كم)', 'Delivery radius (km)', 'Rayon de livraison (km)')}
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={deliveryRadiusKm}
+                onChange={(e) => setDeliveryRadiusKm(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                {txt('وقت تحضير الاستلام (دقيقة)', 'Pickup preparation (minutes)', 'Préparation retrait (minutes)')}
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={pickupLeadTimeMinutes}
+                onChange={(e) => setPickupLeadTimeMinutes(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                {txt('تعليمات الاستلام', 'Pickup instructions', 'Instructions de retrait')}
+              </label>
+              <input
+                type="text"
+                value={pickupInstructions}
+                onChange={(e) => setPickupInstructions(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+              />
+            </div>
+          </div>
+        </div>
 
         {storeFormMsg && (
           <div

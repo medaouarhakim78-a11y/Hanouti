@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Package,
   Radio,
+  Search,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -16,7 +17,7 @@ import { useMarketplace } from '../context/MarketplaceContext';
 import { getLocalizedText } from '../i18n/translations';
 import type { NotificationItem } from '../types/marketplace';
 
-type NotifFilter = 'all' | 'unread' | 'message' | 'order';
+type NotifFilter = 'all' | 'unread' | 'message' | 'order' | 'find';
 
 export const NotificationsView: React.FC = () => {
   const {
@@ -44,6 +45,7 @@ export const NotificationsView: React.FC = () => {
       if (filter === 'unread') return !n.isRead;
       if (filter === 'message') return n.type === 'message';
       if (filter === 'order') return n.type === 'order';
+      if (filter === 'find') return n.type === 'find';
       return true;
     });
   }, [notifications, filter]);
@@ -64,6 +66,8 @@ export const NotificationsView: React.FC = () => {
       }
     } else if (item.type === 'complaint') {
       navigateTo('complaints');
+    } else if (item.type === 'find') {
+      navigateTo('find');
     }
   };
 
@@ -196,6 +200,11 @@ export const NotificationsView: React.FC = () => {
               txt('الطلبات', 'Orders', 'Commandes'),
               notifications.filter((n) => n.type === 'order').length,
             ],
+            [
+              'find',
+              'HANOUTI FIND',
+              notifications.filter((n) => n.type === 'find').length,
+            ],
           ] as const
         ).map(([key, label, count]) => (
           <button
@@ -240,6 +249,8 @@ export const NotificationsView: React.FC = () => {
                 ? MessageSquare
                 : n.type === 'order'
                   ? Package
+                  : n.type === 'find'
+                    ? Search
                   : n.type === 'complaint'
                     ? ShieldAlert
                     : Bell;
@@ -271,7 +282,7 @@ export const NotificationsView: React.FC = () => {
                         />
                       )}
                       <h2 className="text-sm font-bold text-[#111C17]">
-                        {language === 'ar' ? n.titleAr : n.titleEn}
+                        {language === 'ar' ? n.titleAr : language === 'fr' ? n.titleFr || n.titleEn : n.titleEn}
                       </h2>
                       <span className="text-[11px] text-[#52635B] tabular-nums">
                         {new Date(n.createdAt).toLocaleString(dateLocale, {
@@ -281,13 +292,13 @@ export const NotificationsView: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs sm:text-sm text-[#52635B] leading-relaxed break-words">
-                      {language === 'ar' ? n.bodyAr : n.bodyEn}
+                      {language === 'ar' ? n.bodyAr : language === 'fr' ? n.bodyFr || n.bodyEn : n.bodyEn}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {(n.type === 'message' || n.type === 'order' || n.type === 'complaint') && (
+                  {(n.type === 'message' || n.type === 'order' || n.type === 'complaint' || n.type === 'find') && (
                     <button
                       type="button"
                       onClick={() => void handleOpenTarget(n)}
@@ -297,7 +308,9 @@ export const NotificationsView: React.FC = () => {
                         ? txt('فتح المحادثة', 'Open Chat', 'Ouvrir')
                         : n.type === 'order'
                           ? txt('عرض الطلب', 'View Order', 'Voir commande')
-                          : txt('عرض الشكوى', 'View Complaint', 'Voir')}
+                          : n.type === 'find'
+                            ? 'HANOUTI FIND'
+                            : txt('عرض الشكوى', 'View Complaint', 'Voir')}
                     </button>
                   )}
 

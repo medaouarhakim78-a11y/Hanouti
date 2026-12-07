@@ -1,7 +1,9 @@
 export type Language = 'ar' | 'fr' | 'en';
-export type UserRole = 'customer' | 'merchant' | 'courier' | 'admin' | 'super_admin';
+export type UserRole = 'customer' | 'merchant' | 'courier' | 'moderator' | 'admin' | 'super_admin';
 export type AccountStatus = 'active' | 'suspended';
 export type StoreApprovalStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type RegistrationApprovalStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type CourierApprovalStatus = Exclude<RegistrationApprovalStatus, 'suspended'>;
 export type ListingModerationStatus = 'pending' | 'approved' | 'hidden' | 'rejected';
 export type ListingType = 'product' | 'service';
 export type CategoryScope = 'all' | 'product' | 'service';
@@ -23,6 +25,10 @@ export type VehicleType = 'motorcycle' | 'car' | 'van' | 'bicycle';
 
 export type ActivePage =
   | 'home'
+  | 'local'
+  | 'saver'
+  | 'find'
+  | 'favorites'
   | 'product'
   | 'storefront'
   | 'checkout'
@@ -44,6 +50,8 @@ export interface UserProfile {
   id: string;
   role: UserRole;
   accountStatus?: AccountStatus;
+  registrationStatus?: RegistrationApprovalStatus;
+  registrationDecisionReason?: string;
   suspensionReason?: string;
   suspendedAt?: string;
   suspendedBy?: string;
@@ -152,6 +160,12 @@ export interface Store {
   latitude?: number;
   longitude?: number;
   locationUpdatedAt?: string;
+  supportsDelivery?: boolean;
+  supportsPickup?: boolean;
+  pickupInstructions?: string;
+  pickupLeadTimeMinutes?: number;
+  deliveryRadiusKm?: number;
+  openingHoursText?: string;
   coverImage: string;
   rating: number;
   reviewCount: number;
@@ -182,6 +196,7 @@ export interface Listing {
   id: string;
   storeId: string;
   type: ListingType;
+  internalCode?: string;
   titleAr: string;
   titleEn: string;
   descriptionAr: string;
@@ -189,6 +204,9 @@ export interface Listing {
   categoryId: string;
   priceDzd: number;
   originalPriceDzd?: number;
+  purchasePriceDzd?: number;
+  unitLabel?: string;
+  reorderLevel?: number;
   stock: number;
   imageUrl?: string;
   illustrationKey?: IllustrationKey;
@@ -200,12 +218,34 @@ export interface Listing {
   reviewCount: number;
   isFeatured: boolean;
   isSpecialOffer: boolean;
+  offerStartsAt?: string;
+  offerEndsAt?: string;
   isActive: boolean;
   moderationStatus?: ListingModerationStatus;
   moderationReason?: string;
   moderatedBy?: string;
   moderatedAt?: string;
   createdAt: string;
+}
+
+export interface ProductComparisonCatalogItem {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  brand: string;
+  unitLabel: string;
+  barcode?: string;
+  isActive: boolean;
+}
+
+export interface ProductComparisonLink {
+  productId: string;
+  catalogItemId: string;
+}
+
+export interface ProductComparisonCatalog {
+  items: ProductComparisonCatalogItem[];
+  links: ProductComparisonLink[];
 }
 
 export interface ListingFilters {
@@ -225,6 +265,7 @@ export interface CartItem {
 export interface OrderItem {
   listingId: string;
   storeId: string;
+  findOfferId?: string;
   titleAr: string;
   titleEn: string;
   unitPriceDzd: number;
@@ -358,18 +399,71 @@ export interface UserSettings {
   orderUpdatesAlerts: boolean;
   merchantMessageAlerts: boolean;
   compactPrices: boolean;
+  fontSize: 'normal' | 'large' | 'largest';
 }
 
 export interface NotificationItem {
   id: string;
   userId: string;
   titleAr: string;
+  titleFr: string;
   titleEn: string;
   bodyAr: string;
+  bodyFr: string;
   bodyEn: string;
-  type: 'order' | 'message' | 'complaint' | 'system';
+  type: 'order' | 'message' | 'complaint' | 'find' | 'system';
   referenceId?: string;
   isRead: boolean;
+  createdAt: string;
+}
+
+export interface Customer {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+export interface CustomerWithStats {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  totalPurchases: number;
+  totalSpent: number;
+  lastPurchaseDate?: string | null;
+  invoiceCount: number;
+  createdAt: string;
+}
+
+export interface Customer {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+export interface CustomerWithStats {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  totalPurchases: number;
+  totalSpent: number;
+  lastPurchaseDate?: string | null;
+  invoiceCount: number;
   createdAt: string;
 }
 
@@ -381,5 +475,167 @@ export interface SupabaseConnectionStatus {
   connected: boolean;
   urlHost?: string;
   error?: string;
+}
+
+export type PurchaseInvoiceStatus = 'draft' | 'confirmed' | 'paid' | 'cancelled';
+export type StockMovementType = 'in' | 'out' | 'adjustment' | 'return';
+export type StockCountStatus = 'open' | 'completed' | 'cancelled';
+export type StockReferenceType =
+  | 'purchase'
+  | 'sale'
+  | 'return'
+  | 'count_adjustment'
+  | 'manual';
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  address: string;
+  outstandingAmount: number;
+  notes?: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewSupplierInput {
+  name: string;
+  phone: string;
+  address: string;
+  outstandingAmount?: number;
+  notes?: string | null;
+  isActive?: boolean;
+}
+
+export interface ProductSupplierLink {
+  id: string;
+  productId: string;
+  supplierId: string;
+  isPrimary: boolean;
+  supplierProductCode?: string | null;
+  createdAt: string;
+}
+
+export interface PurchaseInvoice {
+  id: string;
+  supplierId: string;
+  storeId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  subtotalDzd: number;
+  taxDzd: number;
+  totalDzd: number;
+  paidDzd: number;
+  remainingDzd: number;
+  status: PurchaseInvoiceStatus;
+  notes?: string | null;
+  createdBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewPurchaseInvoiceInput {
+  supplierId: string;
+  storeId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  subtotalDzd: number;
+  taxDzd?: number;
+  paidDzd?: number;
+  notes?: string | null;
+  items: Array<{
+    productId: string;
+    quantity: number;
+    unitPriceDzd: number;
+    receivedQty?: number;
+  }>;
+}
+
+export interface PurchaseInvoiceItem {
+  id: string;
+  purchaseInvoiceId: string;
+  productId: string;
+  quantity: number;
+  unitPriceDzd: number;
+  lineTotalDzd: number;
+  receivedQty: number;
+  createdAt: string;
+}
+
+export interface StockMovement {
+  id: string;
+  productId: string;
+  storeId: string;
+  movementType: StockMovementType;
+  quantityDelta: number;
+  previousStock: number;
+  newStock: number;
+  referenceType?: StockReferenceType | null;
+  referenceId?: string | null;
+  reason?: string | null;
+  recordedBy?: string | null;
+  recordedAt: string;
+}
+
+export interface StockMovementInput {
+  productId: string;
+  storeId: string;
+  movementType: StockMovementType;
+  quantityDelta: number;
+  previousStock: number;
+  newStock: number;
+  referenceType?: StockReferenceType | null;
+  referenceId?: string | null;
+  reason?: string | null;
+}
+
+export interface StockCount {
+  id: string;
+  storeId: string;
+  countDate: string;
+  status: StockCountStatus;
+  notes?: string | null;
+  countedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StockCountItem {
+  id: string;
+  stockCountId: string;
+  productId: string;
+  expectedQty: number;
+  countedQty: number;
+  differenceQty: number;
+  varianceReason?: string | null;
+  adjusted: boolean;
+  adjustedBy?: string | null;
+  adjustedAt?: string | null;
+  createdAt: string;
+}
+
+export interface NewStockCountInput {
+  storeId: string;
+  notes?: string | null;
+  items: Array<{
+    productId: string;
+    expectedQty: number;
+    countedQty: number;
+    varianceReason?: string | null;
+  }>;
+}
+
+export type StockAlertSeverity = 'low' | 'out';
+
+export interface StockAlert {
+  productId: string;
+  productTitleAr: string;
+  productTitleEn: string;
+  storeId: string;
+  stock: number;
+  reorderLevel: number;
+  severity: StockAlertSeverity;
+  lastMovementAt?: string | null;
 }
 

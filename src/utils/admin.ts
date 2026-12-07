@@ -6,9 +6,11 @@ import type {
   CategoryRecord,
   CategoryScope,
   Complaint,
+  CourierApprovalStatus,
   Listing,
   ListingModerationStatus,
   Order,
+  OrderStatus,
   ReviewReport,
   Store,
   StoreApprovalStatus,
@@ -16,10 +18,42 @@ import type {
   UserRole,
 } from '../types/marketplace';
 
+const NORMAL_ADMIN_ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  new: ['confirmed', 'cancelled'],
+  pending: ['confirmed', 'cancelled'],
+  confirmed: ['preparing', 'ready'],
+  preparing: ['ready'],
+  ready: ['shipped'],
+  shipped: ['delivered'],
+  delivered: [],
+  cancelled: [],
+};
+
+export const isNormalAdminOrderTransition = (
+  currentStatus: OrderStatus,
+  nextStatus: OrderStatus
+): boolean => NORMAL_ADMIN_ORDER_TRANSITIONS[currentStatus].includes(nextStatus);
+
+export const validateAdminOrderStatusChange = (
+  currentStatus: OrderStatus,
+  nextStatus: OrderStatus,
+  reason: string
+): { valid: boolean; errorCode?: 'reason_required' | 'unchanged' } => {
+  if (currentStatus === nextStatus) {
+    return { valid: false, errorCode: 'unchanged' };
+  }
+  if (!isNormalAdminOrderTransition(currentStatus, nextStatus) && reason.trim().length < 3) {
+    return { valid: false, errorCode: 'reason_required' };
+  }
+  return { valid: true };
+};
+
 export const isAdminRole = (role?: string | null): boolean =>
   role === 'admin' || role === 'super_admin';
 
 export const isSuperAdminRole = (role?: string | null): boolean => role === 'super_admin';
+
+export const isContentModeratorRole = (role?: string | null): boolean => role === 'moderator';
 
 export const isActiveAccount = (
   user?: Pick<UserProfile, 'accountStatus'> | null
@@ -28,6 +62,15 @@ export const isActiveAccount = (
 export const canAccessAdminDashboard = (
   user?: Pick<UserProfile, 'role' | 'accountStatus'> | null
 ): boolean => Boolean(user && isAdminRole(user.role) && isActiveAccount(user));
+
+export const canAccessModerationDashboard = (
+  user?: Pick<UserProfile, 'role' | 'accountStatus'> | null
+): boolean =>
+  Boolean(
+    user &&
+      (isAdminRole(user.role) || isContentModeratorRole(user.role)) &&
+      isActiveAccount(user)
+  );
 
 export const canManageTargetAccountStatus = (
   actor: Pick<UserProfile, 'id' | 'role' | 'accountStatus'> | null | undefined,
@@ -85,6 +128,46 @@ export const validateStoreDecision = (
     return { valid: false, errorCode: 'reason_required' };
   }
   return { valid: true };
+};
+
+export const validateCourierDecision = (
+  decision: CourierApprovalStatus,
+  reason: string
+): { valid: boolean; errorCode?: 'reason_required' } => {
+  if (decision === 'rejected' && reason.trim().length < 3) {
+    return { valid: false, errorCode: 'reason_required' };
+  }
+  return { valid: true };
+};
+
+export const filterAdminCouriers = (
+  profiles: UserProfile[],
+  query: string,
+  status: 'all' | CourierApprovalStatus
+): UserProfile[] => {
+  const normalizedQuery = query.trim().toLowerCase();
+  return profiles.filter((profile) => {
+    if (profile.role !== 'courier') return false;
+    if (
+      status !== 'all' &&
+      (profile.registrationStatus === 'suspended'
+        ? false
+        : (profile.registrationStatus ?? 'approved') !== status)
+    ) {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    return [
+      profile.fullName,
+      profile.email,
+      profile.phone,
+      profile.wilaya,
+      profile.commune,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(normalizedQuery);
+  });
 };
 
 export const validateListingModeration = (

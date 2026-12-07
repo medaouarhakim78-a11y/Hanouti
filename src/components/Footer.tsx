@@ -1,11 +1,11 @@
 import React from 'react';
 import { useMarketplace } from '../context/MarketplaceContext';
-import { BRAND_NAME } from '../i18n/translations';
-import { canAccessAdminDashboard } from '../utils/admin';
+import { BRAND_NAME, getLocalizedText } from '../i18n/translations';
+import { canAccessModerationDashboard } from '../utils/admin';
 
 export const Footer: React.FC = () => {
   const { language, t, currentUser, navigateTo } = useMarketplace();
-  const canOpenAdmin = canAccessAdminDashboard(currentUser);
+  const canOpenAdmin = canAccessModerationDashboard(currentUser);
 
   return (
     <footer className="bg-[#0B3B2C] text-white border-t border-[#082D21] mt-16">
@@ -44,6 +44,24 @@ export const Footer: React.FC = () => {
                 className="hover:text-white hover:underline underline-offset-4 cursor-pointer"
               >
                 {t.openMessages}
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => navigateTo('find')}
+                className="hover:text-white hover:underline underline-offset-4 cursor-pointer"
+              >
+                HANOUTI FIND
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => navigateTo('favorites')}
+                className="hover:text-white hover:underline underline-offset-4 cursor-pointer"
+              >
+                {t.menuFavorites}
               </button>
             </li>
           </ul>
@@ -95,6 +113,14 @@ export const Footer: React.FC = () => {
       </div>
 
       <div className="border-t border-white/10">
+        <p className="px-4 pt-4 text-center text-sm font-semibold text-[#D4AF37]">
+          {getLocalizedText(
+            language,
+            'سوق محلي يربط متاجر الشلف بالزبائن. — نسخة تجريبية، سيفتح الموقع قريبًا.',
+            'A local marketplace connecting Chlef stores with customers. — Demo version; the website will open soon.',
+            'Un marché local reliant les boutiques de Chlef aux clients. — Version de démonstration ; ouverture du site prochainement.'
+          )}
+        </p>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/70">
           <span>{t.copyright}</span>
           <span>

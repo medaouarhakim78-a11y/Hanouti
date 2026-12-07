@@ -1,6 +1,6 @@
 import type { CourierSummary, Listing, Order, OrderItem, OrderStatus } from '../../types/marketplace';
 
-export type DashboardTab = 'overview' | 'products' | 'orders' | 'store' | 'analytics';
+export type DashboardTab = 'overview' | 'products' | 'orders' | 'find' | 'store' | 'analytics';
 export type OrderFilter = 'all' | 'pending' | 'active' | 'delivered' | 'cancelled';
 
 export interface StoreScopedOrder extends Order {

@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   LayoutDashboard,
+  LogIn,
   LogOut,
   MapPin,
   MessageSquare,
@@ -19,6 +20,7 @@ import {
   Store as StoreIcon,
   Trash2,
   Truck,
+  UserPlus,
   XCircle,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
@@ -35,7 +37,7 @@ import {
   WILAYAS,
 } from '../i18n/translations';
 import type { GeoCoordinates, OrderStatus, VehicleType } from '../types/marketplace';
-import { canAccessAdminDashboard, isActiveAccount } from '../utils/admin';
+import { canAccessModerationDashboard, isActiveAccount } from '../utils/admin';
 import {
   buildOpenStreetMapDirectionsUrl,
   formatCoordPair,
@@ -76,8 +78,10 @@ export const AuthAndAccountView: React.FC = () => {
     currentUser,
     passwordRecoveryMode,
     login,
+    signInWithGoogle,
     logout,
     requestPasswordReset,
+    resendSignupConfirmation,
     completePasswordRecovery,
     dismissPasswordRecovery,
     registerCustomer,
@@ -129,10 +133,29 @@ export const AuthAndAccountView: React.FC = () => {
     }
   }, [currentUser]);
 
-  const [authTab, setAuthTab] = useState<'login' | 'customer' | 'merchant' | 'courier'>('login');
+  const [authTab, setAuthTab] = useState<'login' | 'customer' | 'merchant' | 'courier'>(() => {
+    if (typeof window === 'undefined') return 'login';
+    const registrationRole = new URLSearchParams(window.location.hash.slice(1)).get('register');
+    return registrationRole === 'merchant' || registrationRole === 'courier'
+      ? registrationRole
+      : 'login';
+  });
+  useEffect(() => {
+    const syncRegistrationTab = () => {
+      const registrationRole = new URLSearchParams(window.location.hash.slice(1)).get('register');
+      if (registrationRole === 'merchant' || registrationRole === 'courier') {
+        setAuthTab(registrationRole);
+      }
+    };
+
+    window.addEventListener('hashchange', syncRegistrationTab);
+    return () => window.removeEventListener('hashchange', syncRegistrationTab);
+  }, []);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [showResendConfirmation, setShowResendConfirmation] = useState(false);
+  const [resendingConfirmation, setResendingConfirmation] = useState(false);
 
   // Login & password recovery form
   const [loginEmail, setLoginEmail] = useState('');
@@ -146,7 +169,10 @@ export const AuthAndAccountView: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [phone, setPhone] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [wilaya, setWilaya] = useState('02 - الشلف');
   const [commune, setCommune] = useState('الشلف وسط');
   const [vehicleType, setVehicleType] = useState<VehicleType>('motorcycle');
@@ -157,6 +183,79 @@ export const AuthAndAccountView: React.FC = () => {
   const [storeCategory, setStoreCategory] = useState('produce');
   const [storeAddress, setStoreAddress] = useState('');
   const [storeDescription, setStoreDescription] = useState('');
+
+  const passwordsMatch = () => {
+    if (password === confirmPassword) return true;
+    setErrorMsg(
+      txt(
+        'كلمتا المرور غير متطابقتين.',
+        'Passwords do not match.',
+        'Les mots de passe ne correspondent pas.'
+      )
+    );
+    return false;
+  };
+
+  const validateRegistrationConsents = () => {
+    if (!ageConfirmed) {
+      setErrorMsg(
+        txt(
+          'يجب تأكيد أن عمرك 19 سنة كاملة على الأقل للتسجيل.',
+          'You must confirm that you are at least 19 years old to register.',
+          'Vous devez confirmer avoir au moins 19 ans révolus pour vous inscrire.'
+        )
+      );
+      return false;
+    }
+    if (!termsAccepted) {
+      setErrorMsg(
+        txt(
+          'يجب الموافقة على شروط الاستخدام لإكمال التسجيل.',
+          'You must accept the Terms of Use to complete registration.',
+          'Vous devez accepter les conditions d’utilisation pour terminer l’inscription.'
+        )
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const registrationConsents = (
+    <div className="space-y-3 rounded-xl border border-[#E2E7E4] bg-[#FAFBF9] p-4 text-sm">
+      <label className="flex items-start gap-2.5 cursor-pointer">
+        <input
+          type="checkbox"
+          required
+          checked={ageConfirmed}
+          onChange={(e) => setAgeConfirmed(e.target.checked)}
+          className="mt-1 h-4 w-4 shrink-0 accent-[#0B3B2C]"
+        />
+        <span>
+          {txt(
+            'أقرّ بأن عمري 19 سنة كاملة على الأقل.',
+            'I confirm that I am at least 19 years old.',
+            'Je confirme avoir au moins 19 ans révolus.'
+          )}
+        </span>
+      </label>
+      <label className="flex items-start gap-2.5 cursor-pointer">
+        <input
+          type="checkbox"
+          required
+          checked={termsAccepted}
+          onChange={(e) => setTermsAccepted(e.target.checked)}
+          className="mt-1 h-4 w-4 shrink-0 accent-[#0B3B2C]"
+        />
+        <span>
+          {txt(
+            'أوافق على شروط وأحكام استخدام حانوتي.',
+            'I agree to HANOUTI’s Terms of Use.',
+            'J’accepte les conditions d’utilisation de HANOUTI.'
+          )}
+        </span>
+      </label>
+    </div>
+  );
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,6 +268,20 @@ export const AuthAndAccountView: React.FC = () => {
         setErrorMsg(res.error ?? 'Error');
       } else {
         setLoginPassword('');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setSubmitting(true);
+    try {
+      const res = await signInWithGoogle();
+      if (!res.ok) {
+        setErrorMsg(res.error ?? 'Error');
       }
     } finally {
       setSubmitting(false);
@@ -243,14 +356,30 @@ export const AuthAndAccountView: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowResendConfirmation(false);
+    if (!validateRegistrationConsents()) return;
+    if (!passwordsMatch()) return;
     setSubmitting(true);
     try {
-      const res = await registerCustomer({ fullName, email, password, phone, wilaya, commune });
+      const res = await registerCustomer({
+        fullName,
+        email,
+        password,
+        phone,
+        wilaya,
+        commune,
+        ageConfirmed,
+        termsAccepted,
+      });
       if (!res.ok) {
         setErrorMsg(res.error ?? 'Error');
       } else {
         setPassword('');
-        if (res.info) setInfoMsg(res.info);
+        setConfirmPassword('');
+        if (res.info) {
+          setInfoMsg(res.info);
+          setShowResendConfirmation(true);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -261,6 +390,9 @@ export const AuthAndAccountView: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowResendConfirmation(false);
+    if (!validateRegistrationConsents()) return;
+    if (!passwordsMatch()) return;
     setSubmitting(true);
     try {
       const res = await registerMerchant({
@@ -270,6 +402,8 @@ export const AuthAndAccountView: React.FC = () => {
         phone,
         wilaya,
         commune,
+        ageConfirmed,
+        termsAccepted,
         storeNameAr,
         storeNameEn,
         categoryId: storeCategory,
@@ -280,7 +414,11 @@ export const AuthAndAccountView: React.FC = () => {
         setErrorMsg(res.error ?? 'Error');
       } else {
         setPassword('');
-        if (res.info) setInfoMsg(res.info);
+        setConfirmPassword('');
+        if (res.info) {
+          setInfoMsg(res.info);
+          setShowResendConfirmation(true);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -291,6 +429,9 @@ export const AuthAndAccountView: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowResendConfirmation(false);
+    if (!validateRegistrationConsents()) return;
+    if (!passwordsMatch()) return;
     setSubmitting(true);
     try {
       const res = await registerCourier({
@@ -300,16 +441,45 @@ export const AuthAndAccountView: React.FC = () => {
         phone,
         wilaya,
         commune,
+        ageConfirmed,
+        termsAccepted,
         vehicleType,
       });
       if (!res.ok) {
         setErrorMsg(res.error ?? 'Error');
       } else {
         setPassword('');
-        if (res.info) setInfoMsg(res.info);
+        setConfirmPassword('');
+        if (res.info) {
+          setInfoMsg(res.info);
+          setShowResendConfirmation(true);
+        }
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendSignupConfirmation = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setResendingConfirmation(true);
+    try {
+      const res = await resendSignupConfirmation(email);
+      if (!res.ok) {
+        setErrorMsg(res.error ?? 'Error');
+      } else {
+        setInfoMsg(
+          res.info ??
+            txt(
+              'تم طلب إعادة إرسال رسالة التأكيد.',
+              'A new confirmation email was requested.',
+              'Un nouvel e-mail de confirmation a été demandé.'
+            )
+        );
+      }
+    } finally {
+      setResendingConfirmation(false);
     }
   };
 
@@ -497,7 +667,7 @@ export const AuthAndAccountView: React.FC = () => {
               </button>
             )}
 
-            {canAccessAdminDashboard(currentUser) && (
+            {canAccessModerationDashboard(currentUser) && (
               <button
                 type="button"
                 onClick={() => navigateTo('admin')}
@@ -720,7 +890,7 @@ export const AuthAndAccountView: React.FC = () => {
         )}
 
         {/* Customer Order History & Live Tracking */}
-        <section className="space-y-4">
+        <section id="customer-orders" className="scroll-mt-24 space-y-4">
           <div className="flex items-center gap-2">
             <Package className="w-5 h-5 text-[#0B3B2C]" />
             <h2 className="text-xl font-bold text-[#111C17]">{t.myOrders}</h2>
@@ -824,7 +994,9 @@ export const AuthAndAccountView: React.FC = () => {
                     <div className="space-y-2 text-sm">
                       <ul className="space-y-2">
                         {order.items.map((item, idx) => {
+                          const isFindOffer = Boolean(item.findOfferId);
                           const itemReviewed =
+                            !isFindOffer &&
                             order.status === 'delivered' &&
                             reviews.some(
                               (r) =>
@@ -839,15 +1011,22 @@ export const AuthAndAccountView: React.FC = () => {
                               className="flex flex-wrap items-center justify-between gap-2"
                             >
                               <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => navigateTo('product', { listingId: item.listingId })}
-                                  className="text-start text-[#111C17] hover:text-[#0B3B2C] hover:underline cursor-pointer"
-                                >
-                                  {getLocalizedText(language, item.titleAr, item.titleEn, item.titleEn)}{' '}
-                                  ×{item.quantity}
-                                </button>
-                                {order.status === 'delivered' && (
+                                {isFindOffer ? (
+                                  <span className="text-[#111C17]">
+                                    {getLocalizedText(language, item.titleAr, item.titleEn, item.titleEn)}{' '}
+                                    ×{item.quantity}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => navigateTo('product', { listingId: item.listingId })}
+                                    className="text-start text-[#111C17] hover:text-[#0B3B2C] hover:underline cursor-pointer"
+                                  >
+                                    {getLocalizedText(language, item.titleAr, item.titleEn, item.titleEn)}{' '}
+                                    ×{item.quantity}
+                                  </button>
+                                )}
+                                {!isFindOffer && order.status === 'delivered' && (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -1045,12 +1224,12 @@ export const AuthAndAccountView: React.FC = () => {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 bg-white border border-[#E2E7E4] rounded-xl">
         {(
           [
-            ['login', t.loginTab],
-            ['customer', t.registerCustomerTab],
-            ['merchant', t.registerMerchantTab],
-            ['courier', t.registerCourierTab],
+            ['login', t.loginTab, LogIn],
+            ['customer', t.registerCustomerTab, UserPlus],
+            ['merchant', t.registerMerchantTab, StoreIcon],
+            ['courier', t.registerCourierTab, Truck],
           ] as const
-        ).map(([key, label]) => (
+        ).map(([key, label, Icon]) => (
           <button
             key={key}
             type="button"
@@ -1058,14 +1237,23 @@ export const AuthAndAccountView: React.FC = () => {
               setAuthTab(key);
               setErrorMsg(null);
               setInfoMsg(null);
+              setShowResendConfirmation(false);
+              if (key !== authTab) {
+                setAgeConfirmed(false);
+                setTermsAccepted(false);
+              }
             }}
-            className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+            className={`group inline-flex min-w-0 items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.97] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B38] motion-reduce:transform-none motion-reduce:transition-none cursor-pointer ${
               authTab === key
                 ? 'bg-[#0B3B2C] text-white'
                 : 'text-[#52635B] hover:text-[#111C17]'
             }`}
           >
-            {label}
+            <Icon
+              aria-hidden="true"
+              className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-110 group-active:scale-90 motion-reduce:transform-none motion-reduce:transition-none"
+            />
+            <span className="leading-tight">{label}</span>
           </button>
         ))}
       </div>
@@ -1079,6 +1267,22 @@ export const AuthAndAccountView: React.FC = () => {
       {infoMsg && (
         <div className="p-3.5 rounded-xl bg-[#EBF3EF] border border-[#0B3B2C]/25 text-xs sm:text-sm text-[#0B3B2C]">
           {infoMsg}
+          {showResendConfirmation && (
+            <button
+              type="button"
+              onClick={() => void handleResendSignupConfirmation()}
+              disabled={resendingConfirmation}
+              className="block mt-2 font-semibold underline underline-offset-2 disabled:opacity-60 cursor-pointer"
+            >
+              {resendingConfirmation
+                ? txt('جاري الإرسال...', 'Sending...', 'Envoi...')
+                : txt(
+                    'إعادة إرسال رسالة التأكيد',
+                    'Resend confirmation email',
+                    'Renvoyer l’e-mail de confirmation'
+                  )}
+            </button>
+          )}
         </div>
       )}
 
@@ -1126,9 +1330,29 @@ export const AuthAndAccountView: React.FC = () => {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full h-11 rounded-lg bg-[#0B3B2C] hover:bg-[#082D21] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            className="group inline-flex w-full h-11 items-center justify-center gap-2 rounded-lg bg-[#0B3B2C] hover:bg-[#082D21] hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B38] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-all duration-200 motion-reduce:transform-none motion-reduce:transition-none cursor-pointer"
           >
+            <LogIn
+              aria-hidden="true"
+              className="w-4 h-4 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-110 group-active:scale-90 motion-reduce:transform-none motion-reduce:transition-none"
+            />
             {t.signIn}
+          </button>
+          <div className="flex items-center gap-3" aria-hidden="true">
+            <div className="h-px flex-1 bg-[#E2E7E4]" />
+            <span className="text-[11px] text-[#52635B]">{txt('أو', 'or', 'ou')}</span>
+            <div className="h-px flex-1 bg-[#E2E7E4]" />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleGoogleSignIn()}
+            disabled={submitting}
+            className="inline-flex w-full h-11 items-center justify-center gap-2.5 rounded-lg border border-[#D7DED9] bg-white text-sm font-semibold text-[#111C17] hover:bg-[#F7F9F7] disabled:opacity-60 cursor-pointer"
+          >
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[#D7DED9] text-xs font-bold text-[#4285F4]" aria-hidden="true">
+              G
+            </span>
+            {txt('المتابعة باستخدام Google', 'Continue with Google', 'Continuer avec Google')}
           </button>
         </form>
       )}
@@ -1161,6 +1385,26 @@ export const AuthAndAccountView: React.FC = () => {
               className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm focus:outline-none focus:border-[#0B3B2C]"
             />
           </div>
+          {(resetEmail || '').trim().toLowerCase().match(/@(gmail\.com|googlemail\.com)$/) && (
+            <div className="rounded-xl border border-[#C59B38]/35 bg-[#FBF6E9] p-3.5 text-xs text-[#52635B] space-y-2">
+              <p>
+                {txt(
+                  'إذا كان حسابك يسجّل الدخول عبر Google، استعد حساب Google أولاً ثم عد إلى HANOUTI.',
+                  'If you sign in with Google, recover your Google account first, then return to HANOUTI.',
+                  'Si vous vous connectez avec Google, récupérez d’abord votre compte Google puis revenez à HANOUTI.'
+                )}
+              </p>
+              <a
+                href="https://accounts.google.com/signin/recovery"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-semibold text-[#0B3B2C] hover:underline"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {txt('استعادة حساب Google', 'Recover Google account', 'Récupérer le compte Google')}
+              </a>
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               type="submit"
@@ -1229,11 +1473,26 @@ export const AuthAndAccountView: React.FC = () => {
                 type="password"
                 required
                 minLength={8}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">
+              {txt('تأكيد كلمة المرور', 'Confirm Password', 'Confirmer le mot de passe')}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+            />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -1265,6 +1524,7 @@ export const AuthAndAccountView: React.FC = () => {
               </select>
             </div>
           </div>
+          {registrationConsents}
           <button
             type="submit"
             disabled={submitting}
@@ -1343,11 +1603,26 @@ export const AuthAndAccountView: React.FC = () => {
                 type="password"
                 required
                 minLength={8}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">
+              {txt('تأكيد كلمة المرور', 'Confirm Password', 'Confirmer le mot de passe')}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1417,6 +1692,7 @@ export const AuthAndAccountView: React.FC = () => {
             />
           </div>
 
+          {registrationConsents}
           <button
             type="submit"
             disabled={submitting}
@@ -1473,11 +1749,26 @@ export const AuthAndAccountView: React.FC = () => {
                 type="password"
                 required
                 minLength={8}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">
+              {txt('تأكيد كلمة المرور', 'Confirm Password', 'Confirmer le mot de passe')}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-lg border border-[#E2E7E4] text-sm"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1525,6 +1816,7 @@ export const AuthAndAccountView: React.FC = () => {
             </div>
           </div>
 
+          {registrationConsents}
           <button
             type="submit"
             disabled={submitting}

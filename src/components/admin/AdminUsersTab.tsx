@@ -89,6 +89,7 @@ export const AdminUsersTab: React.FC = () => {
           <option value="all">{txt('جميع الأدوار', 'All Roles', 'Tous les rôles')}</option>
           <option value="merchant">{txt('التجار', 'Merchants', 'Commerçants')}</option>
           <option value="courier">{txt('عمال التوصيل', 'Couriers', 'Livreurs')}</option>
+          <option value="moderator">{txt('مشرفو المحتوى', 'Content Moderators', 'Modérateurs de contenu')}</option>
           <option value="admin">{txt('المشرفون (Admin)', 'Admins', 'Admins')}</option>
           <option value="super_admin">{txt('المدير العام (Super Admin)', 'Super Admins', 'Super Admins')}</option>
         </select>

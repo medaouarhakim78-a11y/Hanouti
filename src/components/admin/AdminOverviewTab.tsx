@@ -18,9 +18,12 @@ export type AdminSectionKey =
   | 'overview'
   | 'customers'
   | 'merchants'
+  | 'couriers'
   | 'listings'
+  | 'catalog'
   | 'orders'
   | 'reviews'
+  | 'find'
   | 'categories'
   | 'complaints'
   | 'roles-audit';
@@ -95,9 +98,9 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({ onSelectSect
       accent: 'text-[#111C17]',
     },
     {
-      label: txt('العملاء والتجار والمندوبون', 'Users & Accounts', 'Utilisateurs'),
+      label: txt('الحسابات المسجلة حسب النوع', 'Registered Accounts by Type', 'Comptes inscrits par type'),
       value: String(stats.customersTotal + stats.merchantsTotal + stats.couriersTotal),
-      sub: `${stats.customersTotal} ${txt('عميل', 'customers', 'clients')} · ${stats.merchantsTotal} ${txt('تاجر', 'merchants', 'commerçants')} · ${stats.customersSuspended} ${txt('معطل', 'suspended', 'suspendus')}`,
+      sub: `${stats.customersTotal} ${txt('عميل', 'customers', 'clients')} · ${stats.merchantsTotal} ${txt('تاجر', 'merchants', 'commerçants')} · ${stats.couriersTotal} ${txt('عامل توصيل', 'couriers', 'livreurs')} · ${stats.customersSuspended} ${txt('عميل معطل', 'suspended customers', 'clients suspendus')}`,
       icon: Users,
       accent: 'text-[#111C17]',
     },

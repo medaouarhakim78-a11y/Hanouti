@@ -3,6 +3,7 @@ import { Bike, ExternalLink, Eye, MapPin, Search, X } from 'lucide-react';
 import { useMarketplace } from '../../context/MarketplaceContext';
 import { formatDzd, getLocalizedText, getOrderStatusLabel } from '../../i18n/translations';
 import type { Order, OrderStatus } from '../../types/marketplace';
+import { isNormalAdminOrderTransition } from '../../utils/admin';
 
 const ALL_STATUSES: OrderStatus[] = [
   'new',
@@ -56,6 +57,45 @@ export const AdminOrdersTab: React.FC = () => {
   const activeOrder = selectedOrder
     ? orders.find((o) => o.id === selectedOrder.id) ?? selectedOrder
     : null;
+
+  const handleStatusChange = async (order: Order, nextStatus: OrderStatus) => {
+    if (order.status === nextStatus) return;
+
+    const normalTransition = isNormalAdminOrderTransition(order.status, nextStatus);
+    const sensitiveChange =
+      !normalTransition ||
+      nextStatus === 'cancelled' ||
+      nextStatus === 'shipped' ||
+      nextStatus === 'delivered';
+    const confirmation = txt(
+      `هل تؤكد تغيير حالة الطلب ${order.id} إلى ${getOrderStatusLabel(nextStatus, language)}؟`,
+      `Confirm changing order ${order.id} to ${getOrderStatusLabel(nextStatus, language)}?`,
+      `Confirmer le changement de la commande ${order.id} vers ${getOrderStatusLabel(nextStatus, language)} ?`
+    );
+    if (sensitiveChange && !window.confirm(confirmation)) return;
+
+    let reason = statusNote.trim();
+    if (!normalTransition && reason.length < 3) {
+      const promptedReason = window.prompt(
+        txt(
+          'اكتب سبباً إدارياً واضحاً للتجاوز (3 أحرف على الأقل):',
+          'Enter a clear administrative reason for this override (at least 3 characters):',
+          'Saisissez un motif administratif clair pour cette exception (au moins 3 caractères) :'
+        ),
+        reason
+      );
+      if (promptedReason === null) return;
+      reason = promptedReason.trim();
+    }
+
+    setBusyId(order.id);
+    try {
+      const result = await adminUpdateOrderStatus(order.id, nextStatus, reason);
+      if (result.ok && activeOrder?.id === order.id) setStatusNote(reason);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -159,9 +199,7 @@ export const AdminOrdersTab: React.FC = () => {
                   value={order.status}
                   disabled={busyId === order.id}
                   onChange={async (e) => {
-                    setBusyId(order.id);
-                    await adminUpdateOrderStatus(order.id, e.target.value as OrderStatus);
-                    setBusyId(null);
+                    await handleStatusChange(order, e.target.value as OrderStatus);
                   }}
                   className="h-9 px-2.5 rounded-lg border border-[#E2E7E4] text-xs font-semibold bg-[#FAFBF9]"
                 >
@@ -314,20 +352,18 @@ export const AdminOrdersTab: React.FC = () => {
                   type="text"
                   value={statusNote}
                   onChange={(e) => setStatusNote(e.target.value)}
-                  placeholder={txt('سبب إداري اختياري...', 'Optional audit reason...', 'Motif optionnel...')}
+                  placeholder={txt(
+                    'السبب مطلوب عند تجاوز المسار المعتاد...',
+                    'A reason is required for exceptional transitions...',
+                    'Un motif est requis pour les transitions exceptionnelles...'
+                  )}
                   className="flex-1 h-10 px-3 rounded-lg border border-[#E2E7E4] text-xs sm:text-sm"
                 />
                 <select
                   value={activeOrder.status}
                   disabled={busyId === activeOrder.id}
                   onChange={async (e) => {
-                    setBusyId(activeOrder.id);
-                    await adminUpdateOrderStatus(
-                      activeOrder.id,
-                      e.target.value as OrderStatus,
-                      statusNote.trim()
-                    );
-                    setBusyId(null);
+                    await handleStatusChange(activeOrder, e.target.value as OrderStatus);
                   }}
                   className="h-10 px-3 rounded-lg bg-[#0B3B2C] text-white text-xs font-semibold"
                 >

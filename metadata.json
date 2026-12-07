@@ -1,8 +1,6 @@
 {
-  "name": "Remix Remix HANOUTI – حانوتي",
+  "name": "HANOUTI – حانوتي",
   "description": "كل ما تحتاجه، قريب منك. — Modern Algerian e-commerce marketplace connecting merchants and customers, starting in Chlef, Algeria.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

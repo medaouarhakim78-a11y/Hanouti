@@ -1,11 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Coins,
   Crosshair,
   Database,
   ExternalLink,
+  LayoutGrid,
   MapPin,
   Package,
   Search,
@@ -28,8 +30,11 @@ import {
   getLocalizedText,
   PRICE_RANGE_OPTIONS,
   SORT_OPTIONS,
+  WILAYAS,
+  getWilayaLabel,
 } from '../i18n/translations';
 import type { CatalogSortBy, PriceRangeFilter } from '../types/marketplace';
+import { fetchPublicBestSellerIds } from '../services/supabaseMarketplace';
 import {
   buildGoogleMapsDirectionsUrl,
   CHLEF_DEFAULT_CENTER,
@@ -41,6 +46,43 @@ import {
 import { LeafletLocationPicker, NearbyStoresMap } from './maps/LazyMaps';
 import { ProductCard } from './ProductCard';
 import { ProductVisual } from './ProductVisual';
+import { isListingOfferActive } from '../utils/offers';
+import { useOfferClock } from '../hooks/useOfferClock';
+
+const HeroCartIllustration: React.FC = () => (
+  <svg
+    viewBox="0 0 440 340"
+    className="absolute inset-0 m-auto h-[82%] w-[92%] max-w-[390px] drop-shadow-2xl"
+    aria-hidden="true"
+  >
+    <circle cx="226" cy="170" r="145" fill="#FFFFFF" fillOpacity="0.08" />
+    <path
+      d="M64 54h38l31 166h180l35-112H119"
+      fill="none"
+      stroke="#F5F7F5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="14"
+    />
+    <path
+      d="M133 124h196l-22 75H147z"
+      fill="#FBF6E9"
+      stroke="#D4AF37"
+      strokeLinejoin="round"
+      strokeWidth="5"
+    />
+    <path d="M180 126l8 69M230 126v69M279 126l-8 69" stroke="#D9C98E" strokeWidth="4" />
+    <path d="M178 123c-5-17 1-28 15-35 7 15 3 27-9 36" fill="#6BA27A" />
+    <circle cx="183" cy="136" r="17" fill="#D95C4B" />
+    <circle cx="221" cy="143" r="18" fill="#E8B94F" />
+    <path d="M220 125c-5-11 0-19 10-24 5 10 2 17-6 23" fill="#6BA27A" />
+    <circle cx="264" cy="136" r="17" fill="#82A76B" />
+    <path d="M259 120c-2-12 5-18 16-21 2 11-2 17-12 21" fill="#BCD18F" />
+    <circle cx="169" cy="257" r="20" fill="#D4AF37" stroke="#FBF6E9" strokeWidth="7" />
+    <circle cx="300" cy="257" r="20" fill="#D4AF37" stroke="#FBF6E9" strokeWidth="7" />
+    <path d="M153 221h191" stroke="#F5F7F5" strokeLinecap="round" strokeWidth="10" />
+  </svg>
+);
 
 export const HomePage: React.FC = () => {
   const {
@@ -48,12 +90,17 @@ export const HomePage: React.FC = () => {
     t,
     supabaseStatus,
     isLoadingData,
+    catalogError,
+    catalogWarnings,
+    recheckSupabaseConnection,
     searchQuery,
     setSearchQuery,
     activeCategory,
     setActiveCategory,
     typeFilter,
     setTypeFilter,
+    wilayaFilter,
+    setWilayaFilter,
     communeFilter,
     setCommuneFilter,
     priceRangeFilter,
@@ -68,6 +115,7 @@ export const HomePage: React.FC = () => {
     isFiltering,
     activeStores,
     activeListings,
+    reviews,
     categories,
     filteredListings,
     customerReferenceCoords,
@@ -81,10 +129,15 @@ export const HomePage: React.FC = () => {
   const [locatingNearby, setLocatingNearby] = useState(false);
   const [nearbyGpsError, setNearbyGpsError] = useState<string | null>(null);
   const [showManualPinPicker, setShowManualPinPicker] = useState(false);
+  const [showSearchSuggestions, setShowSearchSuggestions] = useState(false);
+  const autoLocateAttemptedRef = useRef(false);
   const [serviceSectionCategory, setServiceSectionCategory] = useState<string>('all');
+  const [bestSellerIds, setBestSellerIds] = useState<string[]>([]);
+  const [bestSellersStatus, setBestSellersStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const resultsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const DirectionalArrow = language === 'ar' ? ArrowLeft : ArrowRight;
+  const offerNow = useOfferClock(activeListings);
 
   const listingCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
@@ -108,15 +161,33 @@ export const HomePage: React.FC = () => {
     [activeListings]
   );
 
+  const bestSellerProducts = useMemo(() => {
+    const productsById = new Map(allProducts.map((product) => [product.id, product]));
+    return bestSellerIds.flatMap((id) => {
+      const product = productsById.get(id);
+      return product ? [product] : [];
+    });
+  }, [allProducts, bestSellerIds]);
+
   const allServices = useMemo(
     () => activeListings.filter((l) => l.type === 'service'),
     [activeListings]
   );
 
-  const featuredProducts = useMemo(() => {
-    const featured = allProducts.filter((l) => l.isFeatured);
-    return (featured.length > 0 ? featured : allProducts).slice(0, 6);
-  }, [allProducts]);
+  const popularProducts = useMemo(
+    () =>
+      [...allProducts]
+        .filter((listing) => listing.isFeatured || listing.reviewCount > 0)
+        .sort(
+          (a, b) =>
+            Number(b.isFeatured) - Number(a.isFeatured) ||
+            b.reviewCount - a.reviewCount ||
+            b.rating - a.rating ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+        .slice(0, 6),
+    [allProducts]
+  );
 
   const localServicesShowcase = useMemo(() => {
     const scoped =
@@ -137,13 +208,12 @@ export const HomePage: React.FC = () => {
   );
 
   const specialOffers = useMemo(
-    () => activeListings.filter((l) => l.isSpecialOffer).slice(0, 3),
-    [activeListings]
+    () => activeListings.filter((listing) => isListingOfferActive(listing, offerNow)).slice(0, 3),
+    [activeListings, offerNow]
   );
 
   const popularStores = useMemo(() => {
-    const popular = activeStores.filter((s) => s.isPopular);
-    return (popular.length > 0 ? popular : activeStores).slice(0, 4);
+    return activeStores.filter((store) => store.isPopular).slice(0, 4);
   }, [activeStores]);
 
   const recentlyAddedProducts = useMemo(
@@ -154,12 +224,92 @@ export const HomePage: React.FC = () => {
     [allProducts]
   );
 
+  const searchSuggestions = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (query.length < 2) return [];
+    const storesById = new Map(activeStores.map((store) => [store.id, store]));
+
+    const listingSuggestions = activeListings
+      .filter((listing) => {
+        const store = storesById.get(listing.storeId);
+        return [
+          listing.titleAr,
+          listing.titleEn,
+          listing.descriptionAr,
+          listing.descriptionEn,
+          store?.nameAr ?? '',
+          store?.nameEn ?? '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query);
+      })
+      .slice(0, 4)
+      .map((listing) => {
+        const store = storesById.get(listing.storeId);
+        const category = categories.find((item) => item.id === listing.categoryId);
+        return {
+          id: `listing-${listing.id}`,
+          title: language === 'ar' ? listing.titleAr : listing.titleEn || listing.titleAr,
+          detail: store
+            ? language === 'ar'
+              ? store.nameAr
+              : store.nameEn || store.nameAr
+            : category
+              ? getCategoryLabel(category, language)
+              : getLocalizedText(
+                  language,
+                  listing.type === 'product' ? 'منتج' : 'خدمة',
+                  listing.type === 'product' ? 'Product' : 'Service',
+                  listing.type === 'product' ? 'Produit' : 'Service'
+                ),
+          query: language === 'ar' ? listing.titleAr : listing.titleEn || listing.titleAr,
+        };
+      });
+
+    const storeSuggestions = activeStores
+      .filter((store) =>
+        [store.nameAr, store.nameEn].join(' ').toLowerCase().includes(query)
+      )
+      .slice(0, 3)
+      .map((store) => ({
+        id: `store-${store.id}`,
+        title: language === 'ar' ? store.nameAr : store.nameEn || store.nameAr,
+        detail: getCommuneLabel(store.commune, language),
+        query: language === 'ar' ? store.nameAr : store.nameEn || store.nameAr,
+      }));
+
+    return [...listingSuggestions, ...storeSuggestions].slice(0, 6);
+  }, [activeListings, activeStores, categories, language, searchQuery]);
+
+  const fiveStarReviews = useMemo(
+    () =>
+      reviews
+        .filter((review) => review.status === 'published' && review.rating === 5)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, 3),
+    [reviews]
+  );
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setShowSearchSuggestions(false);
     resultsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const handleUseCurrentLocation = async () => {
+  const handleCategorySelect = (
+    categoryId: string,
+    scope: 'all' | 'product' | 'service'
+  ) => {
+    setActiveCategory(categoryId);
+    setTypeFilter(scope);
+    window.setTimeout(() => {
+      resultsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 0);
+  };
+
+  const handleUseCurrentLocation = useCallback(async () => {
+    autoLocateAttemptedRef.current = true;
     setNearbyGpsError(null);
     setLocatingNearby(true);
     try {
@@ -173,21 +323,102 @@ export const HomePage: React.FC = () => {
     } finally {
       setLocatingNearby(false);
     }
-  };
+  }, [language, setCustomerReferenceCoords]);
+
+  useEffect(() => {
+    if (
+      activeStores.length === 0 ||
+      isValidCoordinates(customerReferenceCoords) ||
+      autoLocateAttemptedRef.current ||
+      typeof navigator === 'undefined' ||
+      !navigator.permissions
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    void navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((permission) => {
+        if (cancelled) return;
+        if (permission.state === 'granted') {
+          autoLocateAttemptedRef.current = true;
+          void handleUseCurrentLocation();
+        } else if (permission.state === 'denied') {
+          autoLocateAttemptedRef.current = true;
+          setNearbyGpsError(
+            getLocalizedText(
+              language,
+              'إذن الموقع مرفوض من المتصفح. فعّله من إعدادات الموقع أو اختر النقطة يدوياً على الخريطة.',
+              'Location access is blocked by your browser. Enable it in site settings or choose a point manually on the map.',
+              'L’accès à la position est bloqué par le navigateur. Autorisez-le dans les paramètres du site ou choisissez un point sur la carte.'
+            )
+          );
+          setShowManualPinPicker(true);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        autoLocateAttemptedRef.current = true;
+        setNearbyGpsError(
+          getLocalizedText(
+            language,
+            'تعذر التحقق من إذن الموقع تلقائياً. اضغط «تحديد موقعي الحالي» أو اختر النقطة يدوياً.',
+            'Could not check location permission automatically. Select “Use My Location” or choose a point manually.',
+            'Impossible de vérifier automatiquement l’autorisation. Cliquez sur « Utiliser ma position » ou choisissez un point sur la carte.'
+          )
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeStores.length,
+    customerReferenceCoords,
+    handleUseCurrentLocation,
+    language,
+  ]);
+
+  useEffect(() => {
+    if (!supabaseStatus.checked) return;
+    if (!supabaseStatus.connected) {
+      setBestSellersStatus('error');
+      return;
+    }
+
+    let cancelled = false;
+    setBestSellersStatus('loading');
+    void fetchPublicBestSellerIds(30, 6)
+      .then((ids) => {
+        if (cancelled) return;
+        setBestSellerIds(ids);
+        setBestSellersStatus('ready');
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.error('Failed to load homepage best sellers.', error);
+        setBestSellerIds([]);
+        setBestSellersStatus('error');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [supabaseStatus.checked, supabaseStatus.connected]);
 
   return (
     <main className="pb-16">
-      {/* 1. Architectural Hero + Working Search Bar */}
-      <section className="bg-[#0B3B2C] text-white border-b border-[#082D21]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+      <section id="home-hero" className="px-3 pt-3 sm:px-6 sm:pt-5">
+        <div className="mx-auto max-w-7xl overflow-hidden rounded-[1.75rem] border border-[#082D21] bg-[#0B3B2C] px-4 py-6 text-white shadow-xl shadow-[#0B3B2C]/10 sm:px-6 sm:py-8 lg:px-8 lg:py-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
             <div className="lg:col-span-7 flex flex-col justify-center gap-5">
               <p className="text-xs sm:text-sm font-medium text-[#D4AF37]">
                 {t.originTag}
               </p>
 
               <div className="space-y-2.5">
-                <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold leading-tight text-balance text-white">
+                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold leading-tight text-balance text-white">
                   {t.heroTitle}
                 </h1>
                 <p className="text-base sm:text-lg font-semibold text-[#D4AF37]">
@@ -198,29 +429,99 @@ export const HomePage: React.FC = () => {
                 </p>
               </div>
 
+              <button
+                type="button"
+                onClick={() => {
+                  resetCatalogFilters();
+                  resultsSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="inline-flex min-h-11 w-fit items-center gap-2 rounded-xl bg-[#C59B38] px-5 py-2.5 text-sm font-bold text-[#111C17] transition-colors hover:bg-[#AD862A] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                {t.shopNow}
+                <DirectionalArrow className="h-4 w-4" />
+              </button>
+
               <form
                 onSubmit={handleSearchSubmit}
-                className="mt-1 flex flex-col sm:flex-row gap-2.5 bg-white p-2 rounded-xl border border-white/20"
+                className="mt-1 flex flex-col sm:flex-row gap-2.5 bg-white p-2 rounded-2xl border border-white/20 shadow-xl shadow-black/10"
               >
-                <div className="flex items-center gap-2.5 flex-1 px-2.5">
-                  <Search className="w-5 h-5 text-[#52635B] shrink-0" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t.searchPlaceholder}
-                    aria-label={t.searchPlaceholder}
-                    className="w-full py-2 text-sm sm:text-base text-[#111C17] placeholder:text-[#52635B] bg-transparent focus:outline-none"
-                  />
-                  {searchQuery.trim().length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label={getLocalizedText(language, 'مسح البحث', 'Clear search', 'Effacer la recherche')}
-                      className="p-1 text-[#52635B] hover:text-[#111C17] cursor-pointer"
+                <div className="relative flex-1 min-w-0">
+                  <div className="flex items-center gap-2.5 px-2.5">
+                    <Search className="w-5 h-5 text-[#52635B] shrink-0" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setShowSearchSuggestions(true);
+                      }}
+                      onFocus={() => setShowSearchSuggestions(true)}
+                      onBlur={() => window.setTimeout(() => setShowSearchSuggestions(false), 120)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setShowSearchSuggestions(false);
+                      }}
+                      placeholder={t.searchPlaceholder}
+                      aria-label={t.searchPlaceholder}
+                      aria-autocomplete="list"
+                      aria-expanded={showSearchSuggestions && searchSuggestions.length > 0}
+                      aria-controls="home-search-suggestions"
+                      className="w-full py-2.5 text-sm sm:text-base text-[#111C17] placeholder:text-[#52635B] bg-transparent focus:outline-none"
+                    />
+                    {searchQuery.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setShowSearchSuggestions(false);
+                        }}
+                        aria-label={getLocalizedText(language, 'مسح البحث', 'Clear search', 'Effacer la recherche')}
+                        className="p-1 text-[#52635B] hover:text-[#111C17] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  {showSearchSuggestions && searchSuggestions.length > 0 && (
+                    <div
+                      id="home-search-suggestions"
+                      role="listbox"
+                      aria-label={getLocalizedText(
+                        language,
+                        'اقتراحات البحث',
+                        'Search suggestions',
+                        'Suggestions de recherche'
+                      )}
+                      className="absolute z-30 top-full inset-x-0 mt-2 p-1.5 rounded-xl border border-[#E2E7E4] bg-white shadow-xl text-[#111C17]"
                     >
-                      <X className="w-4 h-4" />
-                    </button>
+                      {searchSuggestions.map((suggestion) => (
+                        <button
+                          key={suggestion.id}
+                          type="button"
+                          role="option"
+                          aria-selected="false"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setSearchQuery(suggestion.query);
+                            setShowSearchSuggestions(false);
+                            resultsSectionRef.current?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'start',
+                            });
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-start hover:bg-[#EBF3EF] focus-visible:bg-[#EBF3EF] focus-visible:outline-none"
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-semibold">
+                              {suggestion.title}
+                            </span>
+                            <span className="block truncate text-xs text-[#52635B]">
+                              {suggestion.detail}
+                            </span>
+                          </span>
+                          <Search className="w-4 h-4 shrink-0 text-[#0B3B2C]" />
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
                 <button
@@ -272,18 +573,20 @@ export const HomePage: React.FC = () => {
             </div>
 
             <div className="lg:col-span-5">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[260px] rounded-xl overflow-hidden border border-white/15">
+              <div className="relative h-48 sm:h-56 lg:h-[320px] rounded-2xl overflow-hidden border border-white/15">
                 <img
                   src={HERO_IMAGE}
-                  alt={t.brand}
+                  alt=""
+                  aria-hidden="true"
                   loading="eager"
                   decoding="async"
                   fetchPriority="high"
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  className="h-full w-full object-cover opacity-45"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0B3B2C]/85 via-[#0B3B2C]/20 to-transparent" />
-                <div className="absolute bottom-4 start-4 end-4 flex items-center justify-between gap-3 text-white">
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0B3B2C]/90 via-[#0B3B2C]/45 to-[#0B3B2C]/20" />
+                <HeroCartIllustration />
+                <div className="absolute bottom-4 start-4 end-4 z-10 flex items-center justify-between gap-3 text-white">
                   <div className="text-xs sm:text-sm font-medium">
                     {getLocalizedText(
                       language,
@@ -294,7 +597,7 @@ export const HomePage: React.FC = () => {
                   </div>
                   <div className="text-xs font-mono-tabular text-[#D4AF37]">
                     {activeStores.length}{' '}
-                    {getLocalizedText(language, 'متاجر شريكة', 'Verified Stores', 'Boutiques actives')}
+                    {getLocalizedText(language, 'متجر نشط', 'Active stores', 'Boutiques actives')}
                   </div>
                 </div>
               </div>
@@ -303,62 +606,121 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Categories (Products & Services) & Multi-Criteria Filter Bar */}
-      <section className="bg-white border-b border-[#E2E7E4]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-3.5">
-          {/* Categories Row with visual split between Product & Service Categories */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <section
+        aria-label={getLocalizedText(language, 'مزايا حانوتي', 'HANOUTI benefits', 'Les avantages HANOUTI')}
+        className="mx-auto grid max-w-7xl grid-cols-2 gap-3 px-4 py-5 sm:px-6 lg:grid-cols-4 lg:px-8"
+      >
+        {[
+          { icon: StoreIcon, label: t.benefitLocal },
+          { icon: Package, label: t.benefitCatalog },
+          { icon: Coins, label: t.benefitDzd },
+          { icon: Star, label: t.benefitFeedback },
+        ].map(({ icon: Icon, label }) => (
+          <div
+            key={label}
+            className="flex items-center gap-3 rounded-2xl border border-[#E2E7E4] bg-white px-3 py-3.5 shadow-sm sm:px-4"
+          >
+            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EBF3EF] text-[#0B3B2C]">
+              <Icon className="h-5 w-5" />
+            </span>
+            <span className="text-xs font-semibold leading-snug text-[#111C17] sm:text-sm">{label}</span>
+          </div>
+        ))}
+      </section>
+
+      <section id="home-categories" className="scroll-mt-24 border-y border-[#E2E7E4] bg-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#FBF6E9] text-[#8E6B16]">
+              <LayoutGrid className="w-5 h-5" />
+            </span>
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-[#111C17]">
+                {getLocalizedText(language, 'تسوق حسب التصنيف', 'Shop by category', 'Acheter par catégorie')}
+              </h2>
+              <p className="text-xs text-[#52635B]">
+                {getLocalizedText(
+                  language,
+                  'منتجات وخدمات من المتاجر المحلية',
+                  'Discover products and services from local stores',
+                  'Découvrez les produits et services des commerces locaux'
+                )}
+              </p>
+            </div>
+          </div>
+
+          {isLoadingData ? (
+            <div role="status" aria-label={getLocalizedText(language, 'تحميل التصنيفات', 'Loading categories', 'Chargement des catégories')} className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <span className="h-24 rounded-2xl bg-[#E2E7E4] animate-pulse" />
+              <span className="h-24 rounded-2xl bg-[#E2E7E4]/70 animate-pulse" />
+              <span className="hidden h-24 rounded-2xl bg-[#E2E7E4]/70 animate-pulse sm:block" />
+            </div>
+          ) : catalogWarnings.some((warning) => warning.source === 'categories') ? (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+              {getLocalizedText(
+                language,
+                'تعذر تحميل التصنيفات. أعد المحاولة من قسم الكتالوج.',
+                'Categories could not be loaded. Retry from the catalog notice.',
+                'Impossible de charger les catégories. Réessayez depuis l’avis du catalogue.'
+              )}
+            </p>
+          ) : categories.length === 0 ? (
+            <p className="rounded-lg bg-[#FAFBF9] px-4 py-3 text-xs text-[#52635B]">
+              {getLocalizedText(
+                language,
+                'لا توجد تصنيفات منشورة حالياً.',
+                'No categories are available right now.',
+                'Aucune catégorie n’est disponible pour le moment.'
+              )}
+            </p>
+          ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <button
               type="button"
-              onClick={() => setActiveCategory('all')}
-              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              onClick={() => handleCategorySelect('all', 'all')}
+              aria-pressed={activeCategory === 'all'}
+              className={`flex min-h-24 flex-col items-start justify-between gap-3 rounded-2xl border p-4 text-start transition-all hover:-translate-y-0.5 cursor-pointer ${
                 activeCategory === 'all'
-                  ? 'bg-[#0B3B2C] text-white'
-                  : 'bg-[#FAFBF9] text-[#52635B] hover:text-[#111C17] hover:bg-[#EBF3EF]'
+                  ? 'border-[#0B3B2C] bg-[#EBF3EF] text-[#0B3B2C] shadow-sm'
+                  : 'border-[#E2E7E4] bg-[#FAFBF9] text-[#52635B] hover:border-[#0B3B2C]/40 hover:text-[#111C17]'
               }`}
             >
-              {getLocalizedText(language, 'الكل', 'All', 'Tout')}
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white text-[#0B3B2C]">
+                <LayoutGrid className="h-4 w-4" />
+              </span>
+              <span className="text-sm font-bold">{getLocalizedText(language, 'كل التصنيفات', 'All categories', 'Toutes les catégories')}</span>
             </button>
 
-            {productCategories.map((cat) => {
+            {[...productCategories, ...serviceCategories].map((cat) => {
               const active = activeCategory === cat.id;
+              const isServiceCategory = cat.scope === 'service';
               return (
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setActiveCategory(cat.id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#0B3B2C] text-white'
-                      : 'bg-[#FAFBF9] text-[#52635B] hover:text-[#111C17] hover:bg-[#EBF3EF]'
+                  onClick={() => handleCategorySelect(cat.id, cat.scope)}
+                  aria-pressed={active}
+                  className={`flex min-h-24 flex-col items-start justify-between gap-3 rounded-2xl border p-4 text-start transition-all hover:-translate-y-0.5 cursor-pointer ${
+                    isServiceCategory
+                      ? active
+                        ? 'border-[#C59B38] bg-[#FBF6E9] text-[#8E6B16] shadow-sm'
+                        : 'border-[#C59B38]/30 bg-[#FBF6E9]/50 text-[#8E6B16] hover:border-[#C59B38]'
+                      : active
+                        ? 'border-[#0B3B2C] bg-[#EBF3EF] text-[#0B3B2C] shadow-sm'
+                        : 'border-[#E2E7E4] bg-[#FAFBF9] text-[#52635B] hover:border-[#0B3B2C]/40 hover:text-[#111C17]'
                   }`}
                 >
-                  <span>{getCategoryLabel(cat, language)}</span>
-                </button>
-              );
-            })}
-
-            <span className="h-5 w-px bg-[#E2E7E4] mx-1 shrink-0" aria-hidden="true" />
-
-            {serviceCategories.map((cat) => {
-              const active = activeCategory === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setActiveCategory(cat.id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#C59B38] text-[#111C17] font-semibold'
-                      : 'bg-[#FBF6E9] text-[#8E6B16] hover:bg-[#F5E9C8]'
-                  }`}
-                >
-                  <Wrench className="w-3.5 h-3.5 shrink-0" />
-                  <span>{getCategoryLabel(cat, language)}</span>
+                  <span className={`inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white ${
+                    isServiceCategory ? 'text-[#8E6B16]' : 'text-[#0B3B2C]'
+                  }`}>
+                    {isServiceCategory ? <Wrench className="h-4 w-4" /> : <Package className="h-4 w-4" />}
+                  </span>
+                  <span className="text-start text-sm font-bold leading-snug">{getCategoryLabel(cat, language)}</span>
                 </button>
               );
             })}
           </div>
+          )}
 
           {/* Filter Row: Type (All/Products/Services), Chlef Commune, Price Range (DZD), Sort */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#E2E7E4]/70">
@@ -391,13 +753,30 @@ export const HomePage: React.FC = () => {
               </div>
 
               <select
+                value={wilayaFilter}
+                onChange={(e) => {
+                  setWilayaFilter(e.target.value);
+                  setCommuneFilter('all');
+                }}
+                aria-label={t.wilaya}
+                className="h-9 px-3 rounded-lg border border-[#E2E7E4] bg-white text-xs sm:text-sm text-[#111C17] focus:outline-none focus:border-[#0B3B2C]"
+              >
+                <option value="all">{t.allWilayas}</option>
+                {WILAYAS.map((wilaya) => (
+                  <option key={wilaya.id} value={wilaya.nameAr}>
+                    {getWilayaLabel(wilaya.nameAr, language)}
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={communeFilter}
                 onChange={(e) => setCommuneFilter(e.target.value)}
                 aria-label={t.commune}
                 className="h-9 px-3 rounded-lg border border-[#E2E7E4] bg-white text-xs sm:text-sm text-[#111C17] focus:outline-none focus:border-[#0B3B2C]"
               >
                 <option value="all">{t.allCommunes}</option>
-                {CHLEF_COMMUNES.map((c) => (
+                {(wilayaFilter === 'all' || wilayaFilter === '02 - الشلف') && CHLEF_COMMUNES.map((c) => (
                   <option key={c.id} value={c.nameAr}>
                     {getLocalizedText(language, c.nameAr, c.nameEn, c.nameFr)}
                   </option>
@@ -468,11 +847,94 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      <section id="hanouti-tools" className="mx-auto max-w-7xl px-4 pt-3 sm:px-6 lg:px-8">
+        <div className="grid gap-4 lg:grid-cols-2">
+          <article className="flex flex-col gap-5 overflow-hidden rounded-3xl border border-[#C59B38]/40 bg-[#FBF6E9] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-7">
+            <div className="flex items-start gap-4">
+              <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0B3B2C] text-[#D4AF37]">
+                <Search className="h-6 w-6" />
+              </span>
+              <div>
+                <h2 className="text-lg font-bold text-[#111C17] sm:text-xl">{t.findPromoTitle}</h2>
+                <p className="mt-1 max-w-2xl text-sm leading-relaxed text-[#52635B]">
+                  {t.findPromoSubtitle}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateTo('find')}
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0B3B2C] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#082D21] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B38]"
+            >
+              {t.findPromoCta}
+              <DirectionalArrow className="h-4 w-4" />
+            </button>
+          </article>
+          <article className="flex flex-col gap-5 overflow-hidden rounded-3xl border border-[#C59B38]/45 bg-gradient-to-br from-white to-[#FBF6E9] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-7">
+            <div className="flex items-start gap-4">
+              <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0B3B2C] text-[#D4AF37]">
+                <Coins className="h-6 w-6" />
+              </span>
+              <div>
+                <h2 className="text-lg font-extrabold tracking-wide text-[#0B3B2C] sm:text-xl">
+                  HANOUTI SAVER
+                </h2>
+                <p className="mt-1 max-w-2xl text-sm leading-relaxed text-[#52635B]">
+                  {t.saverPromoSubtitle}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateTo('saver')}
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 self-start rounded-xl bg-[#0B3B2C] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#082D21] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B38] sm:self-center"
+            >
+              {t.saverComingSoon}
+              <DirectionalArrow className="h-4 w-4" />
+            </button>
+          </article>
+        </div>
+      </section>
+
       <div
         ref={resultsSectionRef}
         id="catalog-results"
-        className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10 space-y-14"
+        className="mx-auto mt-10 max-w-7xl scroll-mt-24 space-y-14 px-4 sm:px-6 lg:px-8"
       >
+        {catalogWarnings.length > 0 && !isLoadingData && !catalogError && (
+          <section
+            role="alert"
+            className="rounded-xl border border-amber-200 bg-[#FBF6E9] p-4 sm:p-5 space-y-2"
+          >
+            <p className="text-sm font-semibold text-[#8E6B16]">
+              {getLocalizedText(
+                language,
+                'تعذر تحميل بعض الأقسام الاختيارية.',
+                'Some optional sections could not be loaded.',
+                'Certaines sections facultatives n’ont pas pu être chargées.'
+              )}
+            </p>
+            <details className="text-xs text-[#8E6B16]">
+              <summary className="cursor-pointer font-semibold">
+                {getLocalizedText(language, 'تفاصيل الخطأ', 'Error details', 'Détails de l’erreur')}
+              </summary>
+              <ul className="mt-2 space-y-1">
+                {catalogWarnings.map((warning) => (
+                  <li key={warning.source}>{warning.message}</li>
+                ))}
+              </ul>
+            </details>
+            <button
+              type="button"
+              disabled={isLoadingData}
+              onClick={() => void recheckSupabaseConnection()}
+              className="text-xs font-semibold underline underline-offset-2 disabled:opacity-60"
+            >
+              {getLocalizedText(language, 'إعادة المحاولة', 'Retry', 'Réessayer')}
+            </button>
+          </section>
+        )}
+
         {/* Loading Skeleton State */}
         {isLoadingData ? (
           <section aria-busy="true" className="space-y-8">
@@ -545,6 +1007,49 @@ export const HomePage: React.FC = () => {
                     </span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </section>
+        ) : catalogError ? (
+          <section
+            role="alert"
+            className="bg-white border border-red-200 rounded-2xl p-8 sm:p-10 space-y-4"
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-red-50 text-red-700 inline-flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-2 flex-1">
+                <h2 className="text-xl font-bold text-[#111C17]">
+                  {getLocalizedText(
+                    language,
+                    'تعذر تحميل بيانات السوق',
+                    'Could not load marketplace data',
+                    'Impossible de charger les données du marché'
+                  )}
+                </h2>
+                <p className="text-sm text-[#52635B] leading-relaxed">
+                  {getLocalizedText(
+                    language,
+                    'تحقق من الاتصال ثم أعد المحاولة. لم نعرض هذه الحالة كأنها قائمة فارغة.',
+                    'Check the connection and retry. This failure is not being presented as an empty catalog.',
+                    'Vérifiez la connexion puis réessayez. Cette erreur n’est pas présentée comme un catalogue vide.'
+                  )}
+                </p>
+                <details className="text-xs text-[#52635B]">
+                  <summary className="cursor-pointer font-semibold">
+                    {getLocalizedText(language, 'تفاصيل الخطأ', 'Error details', 'Détails de l’erreur')}
+                  </summary>
+                  <p className="mt-2 break-words">{catalogError}</p>
+                </details>
+                <button
+                  type="button"
+                  disabled={isLoadingData}
+                  onClick={() => void recheckSupabaseConnection()}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B3B2C] text-white text-sm font-semibold disabled:opacity-60 cursor-pointer"
+                >
+                  {getLocalizedText(language, 'إعادة المحاولة', 'Retry', 'Réessayer')}
+                </button>
               </div>
             </div>
           </section>
@@ -659,8 +1164,55 @@ export const HomePage: React.FC = () => {
               </section>
             ) : (
               <>
+                <section id="best-sellers" className="scroll-mt-24 space-y-6">
+                  <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8E6B16]">
+                        <Star className="h-4 w-4 text-[#C59B38]" />
+                        <span>{t.bestSellersEyebrow}</span>
+                      </div>
+                      <h2 className="mt-1 text-xl font-bold text-[#111C17] sm:text-2xl">
+                        {t.bestSellersTitle}
+                      </h2>
+                      <p className="mt-1 text-sm text-[#52635B]">{t.bestSellersSubtitle}</p>
+                    </div>
+                  </div>
+
+                  {bestSellersStatus === 'loading' ? (
+                    <div
+                      role="status"
+                      aria-label={t.bestSellersLoading}
+                      className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3"
+                    >
+                      {[0, 1, 2].map((item) => (
+                        <div
+                          key={item}
+                          className="h-72 animate-pulse rounded-2xl border border-[#E2E7E4] bg-white"
+                        />
+                      ))}
+                    </div>
+                  ) : bestSellersStatus === 'error' ? (
+                    <p
+                      role="alert"
+                      className="rounded-2xl border border-amber-200 bg-[#FBF6E9] p-6 text-sm text-[#8E6B16]"
+                    >
+                      {t.bestSellersUnavailable}
+                    </p>
+                  ) : bestSellerProducts.length === 0 ? (
+                    <p className="rounded-2xl border border-[#E2E7E4] bg-white p-6 text-sm text-[#52635B]">
+                      {t.bestSellersEmpty}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                      {bestSellerProducts.map((listing) => (
+                        <ProductCard key={listing.id} listing={listing} />
+                      ))}
+                    </div>
+                  )}
+                </section>
+
                 {/* Featured Products Section (Strictly Products) */}
-                <section className="space-y-6">
+                <section id="featured-products" className="scroll-mt-24 space-y-6">
                   <div className="flex flex-wrap items-end justify-between gap-4">
                     <div>
                       <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B3B2C]">
@@ -668,9 +1220,21 @@ export const HomePage: React.FC = () => {
                         <span>{t.productCategoriesLabel}</span>
                       </div>
                       <h2 className="text-xl sm:text-2xl font-bold text-[#111C17] mt-1">
-                        {t.featuredTitle}
+                        {getLocalizedText(
+                          language,
+                        'منتجات مختارة من المتاجر',
+                        'Merchant picks and rated products',
+                        'Sélection des boutiques et produits notés'
+                        )}
                       </h2>
-                      <p className="text-sm text-[#52635B] mt-1">{t.featuredSubtitle}</p>
+                      <p className="text-sm text-[#52635B] mt-1">
+                        {getLocalizedText(
+                          language,
+                          'اختيارات المتاجر وتقييمات الزبائن، دون ترتيب افتراضي وهمي.',
+                          'Based on merchant highlights and real customer ratings.',
+                          'Selon les sélections des commerçants et les avis clients réels.'
+                        )}
+                      </p>
                     </div>
                     {allProducts.length > 0 && (
                       <button
@@ -686,13 +1250,13 @@ export const HomePage: React.FC = () => {
                     )}
                   </div>
 
-                  {featuredProducts.length === 0 ? (
+                  {popularProducts.length === 0 ? (
                     <div className="bg-white border border-[#E2E7E4] rounded-xl p-8 text-center text-sm text-[#52635B]">
                       {t.noProductsYet}
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {featuredProducts.map((listing) => (
+                      {popularProducts.map((listing) => (
                         <ProductCard key={listing.id} listing={listing} />
                       ))}
                     </div>
@@ -774,7 +1338,7 @@ export const HomePage: React.FC = () => {
 
                 {/* Special Offers */}
                 {specialOffers.length > 0 && (
-                  <section className="bg-[#FAFBF9] border border-[#E2E7E4] rounded-2xl p-6 sm:p-8">
+                  <section id="special-offers" className="scroll-mt-24 rounded-2xl border border-[#E2E7E4] bg-[#FAFBF9] p-6 sm:p-8">
                     <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
                       <div>
                         <p className="text-xs font-semibold text-[#8E6B16]">
@@ -902,13 +1466,30 @@ export const HomePage: React.FC = () => {
                     </select>
 
                     <select
+                      value={wilayaFilter}
+                      onChange={(e) => {
+                        setWilayaFilter(e.target.value);
+                        setCommuneFilter('all');
+                      }}
+                      aria-label={t.wilaya}
+                      className="h-9 px-3 rounded-lg border border-[#E2E7E4] bg-white text-xs sm:text-sm text-[#111C17] focus:outline-none focus:border-[#0B3B2C]"
+                    >
+                      <option value="all">{t.allWilayas}</option>
+                      {WILAYAS.map((wilaya) => (
+                        <option key={wilaya.id} value={wilaya.nameAr}>
+                          {getWilayaLabel(wilaya.nameAr, language)}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
                       value={communeFilter}
                       onChange={(e) => setCommuneFilter(e.target.value)}
                       aria-label={t.commune}
                       className="h-9 px-3 rounded-lg border border-[#E2E7E4] bg-white text-xs sm:text-sm text-[#111C17] focus:outline-none focus:border-[#0B3B2C]"
                     >
                       <option value="all">{t.allCommunes}</option>
-                      {CHLEF_COMMUNES.map((c) => (
+                      {(wilayaFilter === 'all' || wilayaFilter === '02 - الشلف') && CHLEF_COMMUNES.map((c) => (
                         <option key={c.id} value={c.nameAr}>
                           {getLocalizedText(language, c.nameAr, c.nameEn, c.nameFr)}
                         </option>
@@ -1099,16 +1680,38 @@ export const HomePage: React.FC = () => {
             )}
 
             {/* Popular Chlef Stores */}
-            {!isFiltering && popularStores.length > 0 && (
-              <section>
+            {!isFiltering && (
+              <section id="featured-stores" className="scroll-mt-24">
                 <div className="flex items-end justify-between gap-4 mb-6">
                   <div>
                     <h2 className="text-xl sm:text-2xl font-bold text-[#111C17]">
-                      {t.popularStoresTitle}
+                      {getLocalizedText(
+                        language,
+                        'متاجر مميزة من التجار المحليين',
+                        'Featured Local Stores',
+                        'Boutiques locales à la une'
+                      )}
                     </h2>
-                    <p className="text-sm text-[#52635B] mt-1">{t.popularStoresSubtitle}</p>
+                    <p className="text-sm text-[#52635B] mt-1">
+                      {getLocalizedText(
+                        language,
+                        'استكشف المتاجر التي اختيرت للظهور في الصفحة الرئيسية.',
+                        'Explore stores selected to appear on the homepage.',
+                        'Découvrez les boutiques sélectionnées pour la page d’accueil.'
+                      )}
+                    </p>
                   </div>
                 </div>
+                {popularStores.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#E2E7E4] bg-white p-7 text-center text-sm text-[#52635B]">
+                    {getLocalizedText(
+                      language,
+                      'لا توجد متاجر مميزة حالياً.',
+                      'No featured stores are available yet.',
+                      'Aucune boutique mise en avant pour le moment.'
+                    )}
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
                   {popularStores.map((store) => {
                     const count = activeListings.filter((l) => l.storeId === store.id).length;
@@ -1182,12 +1785,13 @@ export const HomePage: React.FC = () => {
                     );
                   })}
                 </div>
+                )}
               </section>
             )}
 
             {/* Recently Added Products */}
-            {!isFiltering && recentlyAddedProducts.length > 0 && (
-              <section>
+            {!isFiltering && (
+              <section id="new-arrivals" className="scroll-mt-24">
                 <div className="flex items-end justify-between gap-4 mb-6">
                   <div>
                     <h2 className="text-xl sm:text-2xl font-bold text-[#111C17]">
@@ -1207,9 +1811,87 @@ export const HomePage: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {recentlyAddedProducts.map((listing) => (
-                    <ProductCard key={listing.id} listing={listing} />
+                {recentlyAddedProducts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#E2E7E4] bg-white p-7 text-center text-sm text-[#52635B]">
+                    {getLocalizedText(
+                      language,
+                      'لا توجد منتجات جديدة منشورة حالياً.',
+                      'No newly published products are available yet.',
+                      'Aucun nouveau produit publié pour le moment.'
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {recentlyAddedProducts.map((listing) => (
+                      <ProductCard key={listing.id} listing={listing} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!isFiltering && fiveStarReviews.length > 0 && (
+              <section className="space-y-6">
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-[#111C17]">
+                    {getLocalizedText(language, 'آراء الزبائن', 'Customer Reviews', 'Avis clients')}
+                  </h2>
+                  <p className="text-sm text-[#52635B] mt-1">
+                    {getLocalizedText(
+                      language,
+                      'تقييمات بخمس نجوم من زبائن حانوتي',
+                      'Five-star reviews from HANOUTI customers',
+                      'Avis cinq étoiles des clients HANOUTI'
+                    )}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  {fiveStarReviews.map((review) => (
+                    <article
+                      key={review.id}
+                      className="bg-white border border-[#E2E7E4] rounded-xl p-5 space-y-3"
+                    >
+                      <div
+                        className="flex items-center gap-1"
+                        role="img"
+                        aria-label={getLocalizedText(
+                          language,
+                          '5 من 5 نجوم',
+                          '5 out of 5 stars',
+                          '5 étoiles sur 5'
+                        )}
+                      >
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star
+                            key={star}
+                            aria-hidden="true"
+                            className="w-4 h-4 fill-[#C59B38] text-[#C59B38]"
+                          />
+                        ))}
+                      </div>
+                      <p className="text-sm leading-relaxed text-[#52635B]">
+                        “{review.comment}”
+                      </p>
+                      <div className="flex items-center gap-2 pt-2 border-t border-[#E2E7E4]">
+                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-[#EBF3EF] text-[#0B3B2C] text-sm font-bold">
+                          {review.authorName.trim().charAt(0)}
+                        </span>
+                        <span className="text-sm font-semibold text-[#111C17]">
+                          {review.authorName}
+                        </span>
+                        {review.isVerifiedPurchase && (
+                          <ShieldCheck
+                            aria-label={getLocalizedText(
+                              language,
+                              'شراء موثق',
+                              'Verified purchase',
+                              'Achat vérifié'
+                            )}
+                            className="w-4 h-4 text-[#0B3B2C]"
+                          />
+                        )}
+                      </div>
+                    </article>
                   ))}
                 </div>
               </section>

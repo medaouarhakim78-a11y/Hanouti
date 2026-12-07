@@ -14,6 +14,7 @@ import {
   canManageTargetAccountStatus,
   computeAdminPlatformStats,
   filterAdminListings,
+  filterAdminCouriers,
   filterAdminStores,
   filterAdminUsers,
   filterAuditLogs,
@@ -22,6 +23,8 @@ import {
   isSuperAdminRole,
   normalizeCategorySlug,
   validateCategoryInput,
+  validateAdminOrderStatusChange,
+  validateCourierDecision,
   validateListingModeration,
   validateStoreDecision,
 } from '../src/utils/admin';
@@ -104,6 +107,7 @@ const courier: UserProfile = {
   wilaya: '02 - الشلف',
   commune: 'وادي سلي',
   createdAt: '2026-12-02T11:00:00Z',
+  registrationStatus: 'pending',
 };
 
 // 1. RBAC & Dashboard Access Guards
@@ -146,6 +150,30 @@ assert(demoteWhenTwoExist.allowed, 'can demote when >=2 active super_admins exis
 assert(!validateStoreDecision('rejected', '  ').valid, 'store rejection requires reason');
 assert(validateStoreDecision('rejected', 'وثائق غير مكتملة').valid, 'valid store rejection reason');
 assert(validateStoreDecision('approved', '').valid, 'store approval allows optional note');
+assert(!validateCourierDecision('rejected', '  ').valid, 'courier rejection requires a reason');
+assert(validateCourierDecision('rejected', 'بيانات ناقصة').valid, 'courier rejection accepts a reason');
+assert(validateCourierDecision('approved', '').valid, 'courier approval reason is optional');
+assert(
+  validateAdminOrderStatusChange('new', 'confirmed', '').valid,
+  'allow a normal initial order transition without a reason'
+);
+assert(
+  !validateAdminOrderStatusChange('confirmed', 'delivered', '').valid,
+  'require a reason for a skipped order transition'
+);
+assert(
+  validateAdminOrderStatusChange('confirmed', 'delivered', 'Customer confirmed receipt').valid,
+  'allow an exceptional order transition when a reason is recorded'
+);
+assert(
+  !validateAdminOrderStatusChange('ready', 'ready', '').valid,
+  'reject an unchanged order status'
+);
+assertEqual(
+  filterAdminCouriers([customer, courier], 'courier@hanouti.test', 'pending').length,
+  1,
+  'filter courier applications by email and pending status'
+);
 
 assert(!validateListingModeration('hidden', 'ab').valid, 'listing hide requires >= 3 chars');
 assert(validateListingModeration('hidden', 'صورة مخالفة').valid, 'valid listing hide reason');

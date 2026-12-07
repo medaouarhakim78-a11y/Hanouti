@@ -16,6 +16,7 @@ import {
   sbAdminDeleteCategory,
   sbAdminModerateListing,
   sbAdminResolveComplaint,
+  sbAdminReviewCourier,
   sbAdminReviewStore,
   sbAdminSetUserRole,
   sbAdminSetUserStatus,
@@ -45,8 +46,10 @@ import {
   sbSendMessage,
   sbSignChatAttachment,
   sbSignIn,
+  sbSignInWithGoogle,
   sbSignOut,
   sbRequestPasswordReset,
+  sbResendSignupConfirmation,
   sbUpdatePassword,
   sbSignUpCourier,
   sbSignUpCustomer,
@@ -65,22 +68,28 @@ import {
   sbUploadProductImage,
   sbUploadReviewImages,
 } from '../services/supabaseMarketplace';
+import { createHanoutiFindOrder } from '../services/hanoutiFind';
 import {
   canAccessAdminDashboard,
+  canAccessModerationDashboard,
   canChangeTargetRole,
   canManageTargetAccountStatus,
-  computeAdminPlatformStats,
   isActiveAccount,
   isAdminRole,
   isSuperAdminRole,
   validateCategoryInput,
+  validateCourierDecision,
   validateListingModeration,
+  validateAdminOrderStatusChange,
   validateStoreDecision,
 } from '../utils/admin';
 import { calculateDistanceKm, isValidCoordinates } from '../utils/geo';
+import { readFavoriteListingIds, saveFavoriteListingIds } from '../utils/favorites';
 import {
   isValidDzPhone,
+  normalizePositiveInteger,
   sanitizeImageUrl,
+  validateOrderCustomerInput,
   validatePasswordStrength,
 } from '../utils/security';
 import type {
@@ -96,6 +105,7 @@ import type {
   ChatMessage,
   Complaint,
   ComplaintStatus,
+  CourierApprovalStatus,
   CourierSummary,
   GeoCoordinates,
   Language,
@@ -129,10 +139,80 @@ const DEFAULT_SETTINGS: UserSettings = {
   orderUpdatesAlerts: true,
   merchantMessageAlerts: true,
   compactPrices: false,
+  fontSize: 'normal',
+};
+
+const THEME_STORAGE_KEY = 'hanouti-theme';
+const LANGUAGE_STORAGE_KEY = 'hanouti-language';
+const USER_SETTINGS_STORAGE_PREFIX = 'hanouti-settings:v1:';
+
+const readLanguagePreference = (): Language => {
+  if (typeof window === 'undefined') return 'ar';
+  try {
+    const storedLanguage = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return storedLanguage === 'fr' || storedLanguage === 'en' ? storedLanguage : 'ar';
+  } catch (error) {
+    console.error('Unable to read the saved language preference.', error);
+    return 'ar';
+  }
+};
+
+const readUserSettingsPreference = (userKey: string): UserSettings => {
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+  try {
+    const rawSettings = window.localStorage.getItem(`${USER_SETTINGS_STORAGE_PREFIX}${userKey}`);
+    if (!rawSettings) return DEFAULT_SETTINGS;
+
+    const parsed: unknown = JSON.parse(rawSettings);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return DEFAULT_SETTINGS;
+    }
+    const stored = parsed as Record<string, unknown>;
+    return {
+      defaultWilaya:
+        typeof stored.defaultWilaya === 'string'
+          ? stored.defaultWilaya
+          : DEFAULT_SETTINGS.defaultWilaya,
+      defaultCommune:
+        typeof stored.defaultCommune === 'string'
+          ? stored.defaultCommune
+          : DEFAULT_SETTINGS.defaultCommune,
+      orderUpdatesAlerts:
+        typeof stored.orderUpdatesAlerts === 'boolean'
+          ? stored.orderUpdatesAlerts
+          : DEFAULT_SETTINGS.orderUpdatesAlerts,
+      merchantMessageAlerts:
+        typeof stored.merchantMessageAlerts === 'boolean'
+          ? stored.merchantMessageAlerts
+          : DEFAULT_SETTINGS.merchantMessageAlerts,
+      compactPrices:
+        typeof stored.compactPrices === 'boolean'
+          ? stored.compactPrices
+          : DEFAULT_SETTINGS.compactPrices,
+      fontSize:
+        stored.fontSize === 'large' || stored.fontSize === 'largest'
+          ? stored.fontSize
+          : 'normal',
+    };
+  } catch (error) {
+    console.error('Unable to read saved HANOUTI settings.', error);
+    return DEFAULT_SETTINGS;
+  }
+};
+
+const readDarkModePreference = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+  } catch (error) {
+    console.error('Unable to read the saved theme preference.', error);
+    return false;
+  }
 };
 
 export interface NewListingInput {
   type: ListingType;
+  internalCode?: string;
   titleAr: string;
   titleEn: string;
   descriptionAr: string;
@@ -140,8 +220,13 @@ export interface NewListingInput {
   categoryId: string;
   priceDzd: number;
   originalPriceDzd?: number;
+  purchasePriceDzd?: number;
+  unitLabel?: string;
+  reorderLevel?: number;
   stock: number;
   isSpecialOffer: boolean;
+  offerStartsAt?: string | null;
+  offerEndsAt?: string | null;
   imageUrl?: string;
   isActive?: boolean;
   serviceMode?: ServiceMode;
@@ -162,6 +247,12 @@ export interface UpdateStoreInput {
   coverImage?: string;
   latitude?: number | null;
   longitude?: number | null;
+  supportsDelivery?: boolean;
+  supportsPickup?: boolean;
+  pickupInstructions?: string;
+  pickupLeadTimeMinutes?: number;
+  deliveryRadiusKm?: number;
+  openingHoursText?: string;
 }
 
 export interface ActionResult {
@@ -178,6 +269,8 @@ interface MarketplaceContextValue {
 
   supabaseStatus: SupabaseConnectionStatus;
   isLoadingData: boolean;
+  catalogError: string | null;
+  catalogWarnings: Array<{ source: 'reviews' | 'categories'; message: string }>;
   recheckSupabaseConnection: () => Promise<SupabaseConnectionStatus>;
   refreshData: () => Promise<void>;
 
@@ -185,10 +278,22 @@ interface MarketplaceContextValue {
   selectedListingId: string | null;
   selectedStoreId: string | null;
   selectedThreadId: string | null;
-  navigateTo: (page: ActivePage, options?: { listingId?: string; storeId?: string; threadId?: string }) => void;
+  selectedFindOfferId: string | null;
+  navigateTo: (
+    page: ActivePage,
+    options?: {
+      listingId?: string;
+      storeId?: string;
+      threadId?: string;
+      findOfferId?: string;
+      registrationRole?: 'merchant' | 'courier';
+    }
+  ) => void;
 
   searchQuery: string;
   setSearchQuery: (q: string) => void;
+  localSearchQuery: string;
+  setLocalSearchQuery: (q: string) => void;
   activeCategory: string;
   setActiveCategory: (cat: string) => void;
   typeFilter: 'all' | ListingType;
@@ -210,6 +315,11 @@ interface MarketplaceContextValue {
   activeStores: Store[];
   activeListings: Listing[];
   filteredListings: Listing[];
+  compareListingIds: string[];
+  toggleCompareListing: (listingId: string) => void;
+  clearComparedListings: () => void;
+  favoriteListingIds: string[];
+  toggleFavoriteListing: (listingId: string) => void;
 
   customerReferenceCoords: GeoCoordinates | null;
   setCustomerReferenceCoords: (coords: GeoCoordinates | null) => void;
@@ -229,8 +339,10 @@ interface MarketplaceContextValue {
   currentUser: UserProfile | null;
   passwordRecoveryMode: boolean;
   login: (email: string, password: string) => Promise<ActionResult>;
+  signInWithGoogle: () => Promise<ActionResult>;
   logout: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<ActionResult>;
+  resendSignupConfirmation: (email: string) => Promise<ActionResult>;
   completePasswordRecovery: (newPassword: string) => Promise<ActionResult>;
   dismissPasswordRecovery: () => void;
   registerCustomer: (data: {
@@ -240,6 +352,8 @@ interface MarketplaceContextValue {
     phone: string;
     wilaya: string;
     commune: string;
+    ageConfirmed: boolean;
+    termsAccepted: boolean;
   }) => Promise<ActionResult>;
   registerMerchant: (data: {
     fullName: string;
@@ -248,6 +362,8 @@ interface MarketplaceContextValue {
     phone: string;
     wilaya: string;
     commune: string;
+    ageConfirmed: boolean;
+    termsAccepted: boolean;
     storeNameAr: string;
     storeNameEn: string;
     categoryId: string;
@@ -261,9 +377,13 @@ interface MarketplaceContextValue {
     phone: string;
     wilaya: string;
     commune: string;
+    ageConfirmed: boolean;
+    termsAccepted: boolean;
     vehicleType: VehicleType;
   }) => Promise<ActionResult>;
-  updateProfile: (patch: Partial<Pick<UserProfile, 'fullName' | 'phone' | 'wilaya' | 'commune'>>) => Promise<void>;
+  updateProfile: (
+    patch: Partial<Pick<UserProfile, 'fullName' | 'phone' | 'wilaya' | 'commune'>>
+  ) => Promise<ActionResult>;
   createMerchantStore: (payload: {
     nameAr: string;
     nameEn: string;
@@ -303,6 +423,19 @@ interface MarketplaceContextValue {
     deliveryLongitude?: number;
     notes?: string;
   }) => Promise<{ order: Order | null; error?: string }>;
+  placeFindOfferOrder: (
+    offerId: string,
+    payload: {
+      customerName: string;
+      customerPhone: string;
+      wilaya: string;
+      commune: string;
+      deliveryAddress: string;
+      deliveryLatitude?: number;
+      deliveryLongitude?: number;
+      notes?: string;
+    }
+  ) => Promise<{ order: Order | null; error?: string }>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   assignOrderCourier: (orderId: string, courierId: string) => Promise<ActionResult>;
   cancelCustomerOrder: (orderId: string) => Promise<ActionResult>;
@@ -395,11 +528,19 @@ interface MarketplaceContextValue {
   adminProfiles: UserProfile[];
   adminAuditLogs: AdminAuditLog[];
   adminStats: AdminPlatformStats | null;
+  adminDataStatus: 'loading' | 'ready' | 'error';
+  adminDataErrors: string[];
+  adminDataHasLoaded: boolean;
   adminTimeRange: AdminTimeRange;
   setAdminTimeRange: (range: AdminTimeRange) => void;
   adminSetUserStatus: (userId: string, status: AccountStatus, reason: string) => Promise<ActionResult>;
   adminSetUserRole: (userId: string, newRole: UserRole, reason: string) => Promise<ActionResult>;
   adminReviewStore: (storeId: string, decision: StoreApprovalStatus, reason: string) => Promise<ActionResult>;
+  adminReviewCourier: (
+    courierId: string,
+    decision: CourierApprovalStatus,
+    reason: string
+  ) => Promise<ActionResult>;
   adminModerateListing: (
     itemType: ListingType,
     itemId: string,
@@ -419,7 +560,9 @@ interface MarketplaceContextValue {
   adminUpdateOrderStatus: (orderId: string, status: OrderStatus, reason?: string) => Promise<ActionResult>;
 
   settings: UserSettings;
-  updateSettings: (patch: Partial<UserSettings>) => void;
+  updateSettings: (patch: Partial<UserSettings>) => boolean;
+  darkMode: boolean;
+  setDarkMode: (enabled: boolean) => void;
 
   toastMessage: string | null;
   showToast: (msg: string) => void;
@@ -428,8 +571,12 @@ interface MarketplaceContextValue {
 const MarketplaceContext = createContext<MarketplaceContextValue | null>(null);
 
 export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>('ar');
-  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [language, setLanguageState] = useState<Language>(readLanguagePreference);
+  const [settings, setSettings] = useState<UserSettings>(() =>
+    readUserSettingsPreference('guest')
+  );
+  const [settingsLoadedKey, setSettingsLoadedKey] = useState('guest');
+  const [darkMode, setDarkMode] = useState<boolean>(readDarkModePreference);
 
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseConnectionStatus>({
     checked: false,
@@ -439,8 +586,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     connected: false,
   });
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogWarnings, setCatalogWarnings] = useState<
+    Array<{ source: 'reviews' | 'categories'; message: string }>
+  >([]);
 
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const currentSettingsKey = currentUser?.id ?? 'guest';
   const [stores, setStores] = useState<Store[]>([]);
   const [listings, setListings] = useState<Listing[]>([]);
   const [categoryRecords, setCategoryRecords] = useState<CategoryRecord[]>([]);
@@ -454,20 +606,28 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [adminProfiles, setAdminProfiles] = useState<UserProfile[]>([]);
   const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLog[]>([]);
   const [adminStats, setAdminStats] = useState<AdminPlatformStats | null>(null);
+  const [adminDataStatus, setAdminDataStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [adminDataErrors, setAdminDataErrors] = useState<string[]>([]);
+  const [adminDataHasLoaded, setAdminDataHasLoaded] = useState(false);
+  const adminDataUserIdRef = useRef<string | null>(null);
   const [adminTimeRange, setAdminTimeRangeState] = useState<AdminTimeRange>('all');
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [compareListingIds, setCompareListingIds] = useState<string[]>([]);
+  const [favoriteListingIds, setFavoriteListingIds] = useState<string[]>(readFavoriteListingIds);
 
   const [activePage, setActivePage] = useState<ActivePage>('home');
   const activePageRef = useRef<ActivePage>(activePage);
   const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [selectedFindOfferId, setSelectedFindOfferId] = useState<string | null>(null);
 
   useEffect(() => {
     activePageRef.current = activePage;
   }, [activePage]);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [localSearchQuery, setLocalSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | ListingType>('all');
   const [wilayaFilter, setWilayaFilter] = useState('all');
@@ -500,6 +660,14 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [settings]);
 
   useEffect(() => {
+    if (settingsLoadedKey === currentSettingsKey) return;
+    const savedSettings = readUserSettingsPreference(currentSettingsKey);
+    settingsRef.current = savedSettings;
+    setSettings(savedSettings);
+    setSettingsLoadedKey(currentSettingsKey);
+  }, [currentSettingsKey, settingsLoadedKey]);
+
+  useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
 
@@ -508,6 +676,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     html.lang = language;
     html.dir = language === 'ar' ? 'rtl' : 'ltr';
   }, [language]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+    } catch (error) {
+      console.error('Unable to save the theme preference.', error);
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    document.documentElement.style.fontSize =
+      settings.fontSize === 'largest' ? '20px' : settings.fontSize === 'large' ? '18px' : '';
+  }, [settings.fontSize]);
 
   useEffect(() => {
     return () => {
@@ -530,6 +712,83 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const t = translations[language];
 
+  const toggleFavoriteListing = useCallback(
+    (listingId: string) => {
+      const next = favoriteListingIds.includes(listingId)
+        ? favoriteListingIds.filter((id) => id !== listingId)
+        : [...favoriteListingIds, listingId];
+      if (!saveFavoriteListingIds(next)) {
+        showToast(
+          getLocalizedText(
+            language,
+            'تعذر حفظ المفضلة على هذا الجهاز.',
+            'Favorites could not be saved on this device.',
+            'Impossible d’enregistrer les favoris sur cet appareil.'
+          )
+        );
+        return;
+      }
+      setFavoriteListingIds(next);
+    },
+    [favoriteListingIds, language, showToast]
+  );
+
+  const toggleCompareListing = (listingId: string) => {
+    const listing = listings.find((item) => item.id === listingId);
+    if (!listing) {
+      showToast(
+        getLocalizedText(
+          language,
+          'تعذر العثور على هذا المنتج أو الخدمة للمقارنة.',
+          'This product or service is no longer available to compare.',
+          'Ce produit ou service n’est plus disponible pour la comparaison.'
+        )
+      );
+      return;
+    }
+
+    if (compareListingIds.includes(listingId)) {
+      setCompareListingIds((current) => current.filter((id) => id !== listingId));
+      return;
+    }
+
+    if (compareListingIds.length >= 3) {
+      showToast(
+        getLocalizedText(
+          language,
+          'يمكنك مقارنة 3 عناصر كحد أقصى.',
+          'You can compare up to 3 items.',
+          'Vous pouvez comparer jusqu’à 3 articles.'
+        )
+      );
+      return;
+    }
+
+    const firstCompared = compareListingIds
+      .map((id) => listings.find((item) => item.id === id))
+      .find((item) => item !== undefined);
+    if (firstCompared && firstCompared.type !== listing.type) {
+      showToast(
+        getLocalizedText(
+          language,
+          'قارن المنتجات مع منتجات، والخدمات مع خدمات.',
+          'Compare products with products and services with services.',
+          'Comparez les produits entre eux et les services entre eux.'
+        )
+      );
+      return;
+    }
+
+    setCompareListingIds((current) => [...current, listingId]);
+    showToast(
+      getLocalizedText(language, 'أُضيف للمقارنة', 'Added to comparison', 'Ajouté à la comparaison')
+    );
+  };
+
+  const clearComparedListings = () => {
+    setCompareListingIds([]);
+  };
+
   const adminTimeRangeRef = useRef<AdminTimeRange>(adminTimeRange);
   useEffect(() => {
     adminTimeRangeRef.current = adminTimeRange;
@@ -542,20 +801,45 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const loadWorkspaceAndCatalog = useCallback(
     async (authUser?: AuthUserSummary | null): Promise<UserProfile | null> => {
-      let catalogCategories: CategoryRecord[] = [];
-      let catalogStores: Store[] = [];
-      let catalogListings: Listing[] = [];
+      let catalogLoadFailed = false;
+      let catalogLoadError = '';
+      let catalogDataErrors: Array<{ source: 'reviews' | 'categories'; message: string }> = [];
+      let workspaceLoadFailed = false;
+      let workspaceLoadError = '';
+      let courierLoadFailed = false;
+      let courierLoadError = '';
+      let adminLoadFailed = false;
+      let adminLoadError = '';
+      const isSameAdminUser =
+        Boolean(authUser?.id) && adminDataUserIdRef.current === authUser?.id;
+      if (!isSameAdminUser) setAdminDataHasLoaded(false);
+      setAdminDataStatus('loading');
+      setAdminDataErrors([]);
+      setCatalogError(null);
+      setCatalogWarnings([]);
+
       try {
         const catalog = await fetchPublicCatalog();
-        catalogStores = catalog.stores;
-        catalogListings = catalog.listings;
-        catalogCategories = catalog.categories;
+        catalogDataErrors = catalog.errors;
+        setCatalogWarnings(catalog.errors);
         setStores(catalog.stores);
         setListings(catalog.listings);
         setReviews(catalog.reviews);
         setCategoryRecords(catalog.categories);
-      } catch {
-        // Catalog errors must not prevent loading the authenticated user profile
+      } catch (error) {
+        catalogLoadFailed = true;
+        catalogLoadError = error instanceof Error ? error.message : String(error);
+        setCatalogError(catalogLoadError);
+        setCatalogWarnings([]);
+        console.error('Unable to load the public marketplace catalog.', error);
+        showToast(
+          getLocalizedText(
+            languageRef.current,
+            'تعذر تحميل قائمة المتاجر والمنتجات. يمكنك إعادة المحاولة.',
+            'Could not load the marketplace catalog. Please try again.',
+            'Impossible de charger le catalogue. Veuillez réessayer.'
+          )
+        );
       }
 
       if (!authUser?.id) {
@@ -569,13 +853,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setAdminProfiles([]);
         setAdminAuditLogs([]);
         setAdminStats(null);
+        adminDataUserIdRef.current = null;
+        setAdminDataHasLoaded(false);
+        setAdminDataStatus('ready');
+        setAdminDataErrors([]);
         return null;
       }
 
       let profile: UserProfile | null = null;
       try {
         profile = await fetchCurrentUserProfile(authUser.id, authUser);
-      } catch {
+      } catch (error) {
+        console.error('Unable to load the current user profile.', error);
         profile = null;
       }
 
@@ -590,6 +879,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 ? 'courier'
                 : 'customer',
           accountStatus: 'active',
+          registrationStatus:
+            meta.role === 'merchant' || meta.role === 'courier' ? 'pending' : undefined,
           fullName:
             typeof meta.full_name === 'string' && meta.full_name.trim()
               ? meta.full_name.trim()
@@ -618,20 +909,17 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         );
       }
 
-      let loadedOrders: Order[] = [];
-      let loadedComplaints: Complaint[] = [];
-      let loadedReports: ReviewReport[] = [];
       try {
         const workspace = await fetchAuthenticatedWorkspaceData();
-        loadedOrders = workspace.orders;
-        loadedComplaints = workspace.complaints;
-        loadedReports = workspace.reviewReports;
         setOrders(workspace.orders);
         setThreads(workspace.threads);
         setComplaints(workspace.complaints);
         setNotifications(workspace.notifications);
         setReviewReports(workspace.reviewReports);
-      } catch {
+      } catch (error) {
+        workspaceLoadFailed = true;
+        workspaceLoadError = error instanceof Error ? error.message : String(error);
+        console.error('Unable to load the authenticated workspace.', error);
         setOrders([]);
         setThreads([]);
         setComplaints([]);
@@ -643,7 +931,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         try {
           const couriers = await sbListAvailableCouriers();
           setAvailableCouriers(couriers);
-        } catch {
+        } catch (error) {
+          courierLoadFailed = true;
+          courierLoadError = error instanceof Error ? error.message : String(error);
+          console.error('Unable to load available couriers.', error);
           setAvailableCouriers([]);
         }
       } else {
@@ -655,26 +946,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const adminData = await fetchAdminWorkspaceData(adminTimeRangeRef.current);
           setAdminProfiles(adminData.profiles);
           setAdminAuditLogs(adminData.auditLogs);
-          if (adminData.categories.length > 0) {
-            setCategoryRecords(adminData.categories);
-          }
-          setAdminStats(
-            adminData.stats ??
-              computeAdminPlatformStats({
-                profiles: adminData.profiles,
-                stores: catalogStores,
-                listings: catalogListings,
-                orders: loadedOrders,
-                reviewReports: loadedReports,
-                complaints: loadedComplaints,
-                categories:
-                  adminData.categories.length > 0
-                    ? adminData.categories
-                    : catalogCategories,
-                range: adminTimeRangeRef.current,
-              })
-          );
-        } catch {
+          setCategoryRecords(adminData.categories);
+          setAdminStats(adminData.stats);
+        } catch (error) {
+          adminLoadFailed = true;
+          adminLoadError = error instanceof Error ? error.message : String(error);
+          console.error('Unable to load the admin workspace.', error);
           setAdminProfiles([]);
           setAdminAuditLogs([]);
           setAdminStats(null);
@@ -683,6 +960,61 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setAdminProfiles([]);
         setAdminAuditLogs([]);
         setAdminStats(null);
+        adminDataUserIdRef.current = null;
+        setAdminDataHasLoaded(false);
+      }
+
+      const dashboardErrors: string[] = [];
+      if (canAccessModerationDashboard(profile)) {
+        const reviewLoadErrors = catalogDataErrors
+          .filter((error) => error.source === 'reviews')
+          .map((error) => error.message);
+        if (catalogLoadFailed || reviewLoadErrors.length > 0) {
+          dashboardErrors.push(
+            `${getLocalizedText(
+              languageRef.current,
+              'تعذر تحميل بيانات المتاجر والمنتجات والتقييمات والتصنيفات.',
+              'Could not load stores, listings, reviews, or categories.',
+              'Impossible de charger les boutiques, annonces, avis ou catégories.'
+            )} ${catalogLoadError || reviewLoadErrors.join('; ')}`
+          );
+        }
+        if (workspaceLoadFailed) {
+          dashboardErrors.push(
+            `${getLocalizedText(
+              languageRef.current,
+              'تعذر تحميل الطلبات أو الشكاوى أو بلاغات التقييم.',
+              'Could not load orders, complaints, or review reports.',
+              'Impossible de charger les commandes, réclamations ou signalements.'
+            )} ${workspaceLoadError}`
+          );
+        }
+        if (canAccessAdminDashboard(profile) && courierLoadFailed) {
+          dashboardErrors.push(
+            `${getLocalizedText(
+              languageRef.current,
+              'تعذر تحميل قائمة عمال التوصيل المتاحين.',
+              'Could not load available couriers.',
+              'Impossible de charger les livreurs disponibles.'
+            )} ${courierLoadError}`
+          );
+        }
+        if (canAccessAdminDashboard(profile) && adminLoadFailed) {
+          dashboardErrors.push(
+            `${getLocalizedText(
+              languageRef.current,
+              'تعذر تحميل الحسابات أو سجل التدقيق أو إحصائيات الإدارة.',
+              'Could not load admin accounts, audit log, or statistics.',
+              'Impossible de charger les comptes admin, le journal ou les statistiques.'
+            )} ${adminLoadError}`
+          );
+        }
+      }
+      setAdminDataErrors(dashboardErrors);
+      setAdminDataStatus(dashboardErrors.length > 0 ? 'error' : 'ready');
+      if (canAccessAdminDashboard(profile) && dashboardErrors.length === 0) {
+        adminDataUserIdRef.current = profile.id;
+        setAdminDataHasLoaded(true);
       }
 
       return profile;
@@ -712,6 +1044,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setAdminProfiles([]);
       setAdminAuditLogs([]);
       setAdminStats(null);
+      setCatalogError(null);
+      setCatalogWarnings([]);
+      adminDataUserIdRef.current = null;
+      setAdminDataHasLoaded(false);
+      setAdminDataStatus('ready');
+      setAdminDataErrors([]);
       setCurrentUser(null);
     }
     setIsLoadingData(false);
@@ -730,6 +1068,28 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const client = getSupabaseClient();
     if (!client) return;
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+      const authErrorCode =
+        url.searchParams.get('error_code') ??
+        hashParams.get('error_code');
+      const authErrorDescription =
+        url.searchParams.get('error_description') ??
+        hashParams.get('error_description');
+
+      if (authErrorCode || authErrorDescription) {
+        const message = getLocalizedText(
+          languageRef.current,
+          'تعذر إكمال الاستعادة أو تسجيل الدخول. افتح رابطاً جديداً من البريد أو حاول الدخول باستخدام Google.',
+          'The sign-in or recovery link could not be completed. Request a new email or try Google sign-in.',
+          'Le lien de connexion ou de récupération n’a pas pu être utilisé. Demandez un nouveau lien ou utilisez Google.'
+        );
+        showToast(message);
+        window.history.replaceState({}, document.title, `${url.pathname}${url.search ? url.search : ''}`);
+      }
+    }
 
     const { data: listener } = client.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
@@ -760,7 +1120,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           } else if (profile?.role === 'courier') {
             setActivePage('courier-dashboard');
             window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (canAccessAdminDashboard(profile)) {
+          } else if (canAccessModerationDashboard(profile)) {
             setActivePage('admin');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -926,8 +1286,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             id: string;
             user_id: string;
             title_ar: string;
+            title_fr?: string | null;
             title_en: string;
             body_ar: string;
+            body_fr?: string | null;
             body_en: string;
             type: NotificationItem['type'];
             reference_id: string | null;
@@ -940,8 +1302,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             id: row.id,
             userId: row.user_id,
             titleAr: row.title_ar,
+            titleFr: row.title_fr ?? '',
             titleEn: row.title_en,
             bodyAr: row.body_ar,
+            bodyFr: row.body_fr ?? '',
             bodyEn: row.body_en,
             type: row.type,
             referenceId: row.reference_id ?? undefined,
@@ -956,11 +1320,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
           const activePrefs = settingsRef.current;
           const allowToast =
-            (item.type === 'message' && activePrefs.merchantMessageAlerts) ||
-            (item.type !== 'message' && activePrefs.orderUpdatesAlerts);
+            item.type === 'message'
+              ? activePrefs.merchantMessageAlerts
+              : item.type === 'order'
+                ? activePrefs.orderUpdatesAlerts
+                : true;
           if (allowToast) {
             const lang = languageRef.current;
-            showToast(lang === 'ar' ? item.titleAr : item.titleEn);
+            showToast(
+              lang === 'ar'
+                ? item.titleAr
+                : lang === 'fr'
+                  ? item.titleFr || item.titleEn
+                  : item.titleEn
+            );
           }
         }
       )
@@ -1051,6 +1424,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setActivePage('admin');
       } else if (page === 'home') {
         setActivePage('home');
+      } else if (page === 'find') {
+        setActivePage('find');
+      } else if (page === 'local') {
+        setActivePage('local');
+      } else if (page === 'saver') {
+        setActivePage('saver');
+      } else if (page === 'favorites') {
+        setActivePage('favorites');
+      } else if (
+        page === 'account' &&
+        (params.get('register') === 'merchant' || params.get('register') === 'courier')
+      ) {
+        setActivePage('account');
+      } else if (page === 'checkout' && params.get('findOfferId')) {
+        setSelectedFindOfferId(params.get('findOfferId'));
+        setActivePage('checkout');
       }
     };
 
@@ -1061,13 +1450,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const navigateTo = (
     page: ActivePage,
-    options?: { listingId?: string; storeId?: string; threadId?: string }
+    options?: {
+      listingId?: string;
+      storeId?: string;
+      threadId?: string;
+      findOfferId?: string;
+      registrationRole?: 'merchant' | 'courier';
+    }
   ) => {
     if (options?.listingId !== undefined) setSelectedListingId(options.listingId);
     if (options?.storeId !== undefined) setSelectedStoreId(options.storeId);
     if (options?.threadId !== undefined) setSelectedThreadId(options.threadId);
+    if (page === 'checkout') setSelectedFindOfferId(options?.findOfferId ?? null);
 
-    if (page === 'admin' && !canAccessAdminDashboard(currentUser)) {
+    if (page === 'admin' && !canAccessModerationDashboard(currentUser)) {
       setActivePage('admin');
       window.history.replaceState(null, '', '#page=admin');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1084,6 +1480,24 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       window.history.replaceState(null, '', `#page=storefront&id=${encodeURIComponent(sid)}`);
     } else if (page === 'admin') {
       window.history.replaceState(null, '', '#page=admin');
+    } else if (page === 'checkout' && options?.findOfferId) {
+      window.history.replaceState(
+        null,
+        '',
+        `#page=checkout&findOfferId=${encodeURIComponent(options.findOfferId)}`
+      );
+    } else if (page === 'account' && options?.registrationRole) {
+      window.location.hash = `page=account&register=${options.registrationRole}`;
+    } else if (page === 'checkout') {
+      window.history.replaceState(null, '', '#page=checkout');
+    } else if (page === 'find') {
+      window.history.replaceState(null, '', '#page=find');
+    } else if (page === 'local') {
+      window.history.replaceState(null, '', '#page=local');
+    } else if (page === 'saver') {
+      window.history.replaceState(null, '', '#page=saver');
+    } else if (page === 'favorites') {
+      window.history.replaceState(null, '', '#page=favorites');
     } else if (page === 'home' && window.location.hash) {
       window.history.replaceState(null, '', '#page=home');
     }
@@ -1091,12 +1505,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const toggleLanguage = () => {
-    setLanguageState((prev) => (prev === 'ar' ? 'fr' : 'ar'));
-  };
-
   const setLanguage = (lang: Language) => {
     setLanguageState(lang);
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
+    } catch (error) {
+      console.error('Unable to save the language preference.', error);
+    }
+  };
+
+  const toggleLanguage = () => {
+    setLanguage(language === 'ar' ? 'fr' : language === 'fr' ? 'en' : 'ar');
   };
 
   const requireConnected = (): string | null => {
@@ -1152,7 +1572,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         navigateTo('merchant-dashboard');
       } else if (profile.role === 'courier') {
         navigateTo('courier-dashboard');
-      } else if (canAccessAdminDashboard(profile)) {
+      } else if (canAccessModerationDashboard(profile)) {
         navigateTo('admin');
       }
 
@@ -1161,6 +1581,43 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Authentication failed',
+      };
+    }
+  };
+
+  const signInWithGoogle: MarketplaceContextValue['signInWithGoogle'] = async () => {
+    const notReady = requireConnected();
+    if (notReady) return { ok: false, error: notReady };
+    try {
+      await sbSignInWithGoogle();
+      return { ok: true };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : '';
+      if (
+        rawMessage.includes('provider is not enabled') ||
+        rawMessage.includes('Unsupported provider')
+      ) {
+        return {
+          ok: false,
+          error: getLocalizedText(
+            language,
+            'تسجيل الدخول عبر Google غير مفعل في مشروع Supabase بعد. فعّل مزوّد Google من Authentication → Providers.',
+            'Google sign-in is not enabled in Supabase yet. Enable the Google provider under Authentication → Providers.',
+            'La connexion Google n’est pas encore activée dans Supabase. Activez le fournisseur Google sous Authentication → Providers.'
+          ),
+        };
+      }
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : getLocalizedText(
+                language,
+                'تعذر تسجيل الدخول باستخدام Google.',
+                'Could not sign in with Google.',
+                'Impossible de se connecter avec Google.'
+              ),
       };
     }
   };
@@ -1201,6 +1658,40 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Password reset request failed',
+      };
+    }
+  };
+
+  const resendSignupConfirmation = async (email: string): Promise<ActionResult> => {
+    const notReady = requireConnected();
+    if (notReady) return { ok: false, error: notReady };
+    if (!email.trim() || !email.includes('@')) {
+      return {
+        ok: false,
+        error: getLocalizedText(
+          language,
+          'يرجى إدخال بريد إلكتروني صالح.',
+          'Please enter a valid email address.',
+          'Veuillez saisir une adresse e-mail valide.'
+        ),
+      };
+    }
+
+    try {
+      await sbResendSignupConfirmation(email);
+      return {
+        ok: true,
+        info: getLocalizedText(
+          language,
+          'تم طلب إعادة إرسال رسالة التأكيد. تحقق من البريد الوارد والرسائل غير المرغوب فيها.',
+          'A new confirmation email was requested. Check your inbox and spam folder.',
+          'Un nouvel e-mail de confirmation a été demandé. Vérifiez votre boîte de réception et vos courriers indésirables.'
+        ),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to resend confirmation email',
       };
     }
   };
@@ -1264,6 +1755,29 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return null;
   };
 
+  const validateRegistrationConsents = (
+    ageConfirmed: boolean,
+    termsAccepted: boolean
+  ): string | null => {
+    if (!ageConfirmed) {
+      return getLocalizedText(
+        language,
+        'يجب تأكيد أن عمرك 19 سنة كاملة على الأقل للتسجيل.',
+        'You must confirm that you are at least 19 years old to register.',
+        'Vous devez confirmer avoir au moins 19 ans révolus pour vous inscrire.'
+      );
+    }
+    if (!termsAccepted) {
+      return getLocalizedText(
+        language,
+        'يجب الموافقة على شروط الاستخدام لإكمال التسجيل.',
+        'You must accept the Terms of Use to complete registration.',
+        'Vous devez accepter les conditions d’utilisation pour terminer l’inscription.'
+      );
+    }
+    return null;
+  };
+
   const suspendedErrorMessage = () =>
     getLocalizedText(
       language,
@@ -1275,6 +1789,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const registerCustomer: MarketplaceContextValue['registerCustomer'] = async (data) => {
     const notReady = requireConnected();
     if (notReady) return { ok: false, error: notReady };
+    const consentErr = validateRegistrationConsents(data.ageConfirmed, data.termsAccepted);
+    if (consentErr) return { ok: false, error: consentErr };
     const inputErr = validateRegistrationInputs(data.password, data.phone);
     if (inputErr) return { ok: false, error: inputErr };
     try {
@@ -1291,8 +1807,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ok: true,
         info:
           language === 'ar'
-            ? 'تم إنشاء الحساب. يرجى تأكيد بريدك الإلكتروني عبر الرابط المرسل ثم تسجيل الدخول.'
-            : 'Account created. Please confirm your email via the link sent to your inbox, then sign in.',
+            ? 'تم إنشاء الحساب. افتح رسالة التأكيد المرسلة إلى بريدك الإلكتروني (وتحقق من الرسائل غير المرغوب فيها)، ثم سجّل الدخول.'
+            : 'Account created. Open the confirmation email (check your spam folder too), then sign in.',
       };
     } catch (err) {
       return {
@@ -1305,6 +1821,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const registerMerchant: MarketplaceContextValue['registerMerchant'] = async (data) => {
     const notReady = requireConnected();
     if (notReady) return { ok: false, error: notReady };
+    const consentErr = validateRegistrationConsents(data.ageConfirmed, data.termsAccepted);
+    if (consentErr) return { ok: false, error: consentErr };
     const inputErr = validateRegistrationInputs(data.password, data.phone);
     if (inputErr) return { ok: false, error: inputErr };
     try {
@@ -1316,8 +1834,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const profile = await loadWorkspaceAndCatalog(res.session.user);
         showToast(
           language === 'ar'
-            ? 'تم تسجيل متجرك بنجاح! يمكنك الآن إضافة منتجاتك.'
-            : 'Merchant store registered! You can now publish listings.'
+            ? 'تم استلام طلب تسجيل متجرك، وسيصبح متاحاً بعد مراجعته واعتماده من الإدارة.'
+            : 'Your store registration is under review and will be available after Admin approval.'
         );
         if (profile?.role === 'merchant') {
           navigateTo('merchant-dashboard');
@@ -1328,8 +1846,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ok: true,
         info:
           language === 'ar'
-            ? 'تم تسجيل التاجر والمتجر. يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول.'
-            : 'Merchant & store registered. Please confirm your email, then sign in.',
+            ? 'تم تسجيل طلب التاجر والمتجر. افتح رسالة التأكيد المرسلة إلى بريدك الإلكتروني، ثم سجّل الدخول وانتظر مراجعة الإدارة.'
+            : 'Your merchant and store application was registered. Confirm your email, sign in, and wait for Admin review.',
       };
     } catch (err) {
       return {
@@ -1342,6 +1860,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const registerCourier: MarketplaceContextValue['registerCourier'] = async (data) => {
     const notReady = requireConnected();
     if (notReady) return { ok: false, error: notReady };
+    const consentErr = validateRegistrationConsents(data.ageConfirmed, data.termsAccepted);
+    if (consentErr) return { ok: false, error: consentErr };
     const inputErr = validateRegistrationInputs(data.password, data.phone);
     if (inputErr) return { ok: false, error: inputErr };
     try {
@@ -1354,9 +1874,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         showToast(
           getLocalizedText(
             language,
-            'تم إنشاء حساب عامل التوصيل بنجاح',
-            'Courier account created',
-            'Compte livreur créé avec succès'
+            'تم استلام طلب تسجيلك كعامل توصيل، ويمكنك العمل بعد مراجعته واعتماده من الإدارة.',
+            'Your courier registration is under review. You can start working after Admin approval.',
+            'Votre inscription comme livreur est en cours de vérification.'
           )
         );
         if (profile?.role === 'courier') {
@@ -1368,9 +1888,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ok: true,
         info: getLocalizedText(
           language,
-          'تم إنشاء حساب عامل التوصيل. يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول.',
-          'Courier account registered. Please confirm your email, then sign in.',
-          'Compte livreur enregistré. Veuillez confirmer votre e-mail puis vous connecter.'
+          'تم تسجيل طلب عامل التوصيل. افتح رسالة التأكيد المرسلة إلى بريدك الإلكتروني، ثم سجّل الدخول وانتظر مراجعة الإدارة.',
+          'Your courier application was registered. Confirm your email, sign in, and wait for Admin review.',
+          'Votre demande de livreur est enregistrée. Confirmez votre e-mail, connectez-vous et attendez la validation.'
         ),
       };
     } catch (err) {
@@ -1382,17 +1902,53 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const updateProfile: MarketplaceContextValue['updateProfile'] = async (patch) => {
-    if (!currentUser || !supabaseStatus.connected) return;
+    if (!currentUser) {
+      const error = getLocalizedText(
+        language,
+        'يرجى تسجيل الدخول لتعديل بياناتك.',
+        'Sign in to update your profile.',
+        'Connectez-vous pour modifier votre profil.'
+      );
+      return { ok: false, error };
+    }
+    if (!supabaseStatus.connected) {
+      const error = requireConnected() ?? 'Supabase is not connected.';
+      return { ok: false, error };
+    }
     if (!isActiveAccount(currentUser)) {
-      showToast(suspendedErrorMessage());
-      return;
+      const error = suspendedErrorMessage();
+      showToast(error);
+      return { ok: false, error };
+    }
+    const normalizedPatch = {
+      ...patch,
+      ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim() } : {}),
+      ...(patch.phone !== undefined ? { phone: patch.phone.trim() } : {}),
+    };
+    if (normalizedPatch.fullName === '' || normalizedPatch.phone === '') {
+      const error = getLocalizedText(
+        language,
+        'الاسم ورقم الهاتف مطلوبان.',
+        'Name and phone number are required.',
+        'Le nom et le numéro de téléphone sont obligatoires.'
+      );
+      return { ok: false, error };
     }
     try {
-      await sbUpdateProfile(currentUser.id, patch);
-      setCurrentUser((prev) => (prev ? { ...prev, ...patch } : prev));
-      showToast(language === 'ar' ? 'تم تحديث الملف الشخصي' : 'Profile updated');
+      await sbUpdateProfile(currentUser.id, normalizedPatch);
+      setCurrentUser((prev) => (prev ? { ...prev, ...normalizedPatch } : prev));
+      const message = getLocalizedText(
+        language,
+        'تم تحديث الملف الشخصي.',
+        'Profile updated.',
+        'Profil mis à jour.'
+      );
+      showToast(message);
+      return { ok: true };
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update failed');
+      const error = err instanceof Error ? err.message : 'Update failed';
+      showToast(error);
+      return { ok: false, error };
     }
   };
 
@@ -1567,6 +2123,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const nearbyStores = useMemo<NearbyStoreResult[]>(() => {
     const matchedStores = activeStores.filter((s) => {
       if (activeCategory !== 'all' && s.categoryId !== activeCategory) return false;
+      if (wilayaFilter !== 'all' && s.wilaya !== wilayaFilter) return false;
       if (communeFilter !== 'all' && s.commune !== communeFilter) return false;
       return typeof s.latitude === 'number' && typeof s.longitude === 'number';
     });
@@ -1595,6 +2152,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [
     activeStores,
     activeCategory,
+    wilayaFilter,
     communeFilter,
     customerReferenceCoords,
     postgisDistances,
@@ -1745,16 +2303,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       );
       return;
     }
+    const normalizedQty = normalizePositiveInteger(qty, { maximum: item.stock });
 
     setCart((prev) => {
       const existing = prev.find((c) => c.listingId === listingId);
       return existing
         ? prev.map((c) =>
             c.listingId === listingId
-              ? { ...c, quantity: Math.min(item.stock, c.quantity + qty) }
+              ? {
+                  ...c,
+                  quantity: normalizePositiveInteger(c.quantity + normalizedQty, {
+                    maximum: item.stock,
+                  }),
+                }
               : c
           )
-        : [...prev, { listingId, quantity: Math.min(item.stock, qty) }];
+        : [...prev, { listingId, quantity: normalizedQty }];
     });
     showToast(t.addedToCart);
   };
@@ -1766,9 +2330,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     const listing = listings.find((l) => l.id === listingId);
     const maxStock = listing?.stock ?? 99;
+    const normalizedQty = normalizePositiveInteger(qty, { maximum: maxStock });
     setCart((prev) =>
       prev.map((c) =>
-        c.listingId === listingId ? { ...c, quantity: Math.min(maxStock, qty) } : c
+        c.listingId === listingId ? { ...c, quantity: normalizedQty } : c
       )
     );
   };
@@ -1837,15 +2402,36 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         error: suspendedErrorMessage(),
       };
     }
-    if (!isValidDzPhone(payload.customerPhone)) {
+    const orderInput = validateOrderCustomerInput({
+      customerName: payload.customerName,
+      customerPhone: payload.customerPhone,
+      deliveryAddress: payload.deliveryAddress,
+    });
+    if (!orderInput.valid) {
+      const errorMessage =
+        orderInput.errorCode === 'name_required'
+          ? getLocalizedText(
+              language,
+              'يرجى إدخال الاسم الكامل (حرفان على الأقل).',
+              'Please enter the full name (at least 2 characters).',
+              'Veuillez saisir le nom complet (2 caractères minimum).'
+            )
+          : orderInput.errorCode === 'address_required'
+            ? getLocalizedText(
+                language,
+                'يرجى إدخال عنوان توصيل مفصل.',
+                'Please enter a detailed delivery address.',
+                'Veuillez saisir une adresse de livraison détaillée.'
+              )
+            : getLocalizedText(
+                language,
+                'يرجى إدخال رقم هاتف جزائري صالح لتأكيد التوصيل.',
+                'Please enter a valid Algerian phone number for delivery confirmation.',
+                'Veuillez saisir un numéro de téléphone algérien valide.'
+              );
       return {
         order: null,
-        error: getLocalizedText(
-          language,
-          'يرجى إدخال رقم هاتف جزائري صالح لتأكيد التوصيل.',
-          'Please enter a valid Algerian phone number for delivery confirmation.',
-          'Veuillez saisir un numéro de téléphone algérien valide.'
-        ),
+        error: errorMessage,
       };
     }
     if (cart.length === 0) return { order: null, error: t.cartEmpty };
@@ -1856,6 +2442,31 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return listing ? { item, type: listing.type } : null;
       })
       .filter((x): x is { item: CartItem; type: ListingType } => x !== null);
+
+    if (
+      mapped.length !== cart.length ||
+      mapped.some(({ item, type }) => {
+        const listing = listings.find((candidate) => candidate.id === item.listingId);
+        return (
+          !listing ||
+          listing.type !== type ||
+          !listing.isActive ||
+          !Number.isInteger(item.quantity) ||
+          item.quantity < 1 ||
+          item.quantity > listing.stock
+        );
+      })
+    ) {
+      return {
+        order: null,
+        error: getLocalizedText(
+          language,
+          'تغيّرت بيانات أحد المنتجات في السلة. يرجى مراجعة السلة وإعادة المحاولة.',
+          'One of the cart items changed. Please review the cart and try again.',
+          'Un article du panier a changé. Vérifiez le panier et réessayez.'
+        ),
+      };
+    }
 
     try {
       const created = await sbPlaceOrder({
@@ -1880,6 +2491,89 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return {
         order: null,
         error: err instanceof Error ? err.message : 'Order failed',
+      };
+    }
+  };
+
+  const placeFindOfferOrder: MarketplaceContextValue['placeFindOfferOrder'] = async (
+    offerId,
+    payload
+  ) => {
+    const notReady = requireConnected();
+    if (notReady) return { order: null, error: notReady };
+    if (!currentUser || currentUser.role !== 'customer') {
+      return {
+        order: null,
+        error: getLocalizedText(
+          language,
+          'يجب تسجيل الدخول بحساب عميل لإتمام هذا الطلب.',
+          'Sign in with a customer account to place this order.',
+          'Connectez-vous avec un compte client pour passer cette commande.'
+        ),
+      };
+    }
+    if (!isActiveAccount(currentUser)) {
+      return { order: null, error: suspendedErrorMessage() };
+    }
+    const orderInput = validateOrderCustomerInput({
+      customerName: payload.customerName,
+      customerPhone: payload.customerPhone,
+      deliveryAddress: payload.deliveryAddress,
+    });
+    if (!orderInput.valid) {
+      return {
+        order: null,
+        error: getLocalizedText(
+          language,
+          orderInput.errorCode === 'name_required'
+            ? 'يرجى إدخال الاسم الكامل (حرفان على الأقل).'
+            : orderInput.errorCode === 'address_required'
+              ? 'يرجى إدخال عنوان توصيل مفصل.'
+              : 'يرجى إدخال رقم هاتف جزائري صالح لتأكيد التوصيل.',
+          orderInput.errorCode === 'name_required'
+            ? 'Please enter the full name (at least 2 characters).'
+            : orderInput.errorCode === 'address_required'
+              ? 'Please enter a detailed delivery address.'
+              : 'Please enter a valid Algerian phone number for delivery confirmation.',
+          orderInput.errorCode === 'name_required'
+            ? 'Veuillez saisir le nom complet (2 caractères minimum).'
+            : orderInput.errorCode === 'address_required'
+              ? 'Veuillez saisir une adresse de livraison détaillée.'
+              : 'Veuillez saisir un numéro de téléphone algérien valide.'
+        ),
+      };
+    }
+
+    try {
+      const orderId = await createHanoutiFindOrder({
+        offerId,
+        customerName: payload.customerName,
+        customerPhone: payload.customerPhone,
+        wilaya: payload.wilaya,
+        commune: payload.commune,
+        deliveryAddress: payload.deliveryAddress,
+        deliveryLatitude: payload.deliveryLatitude,
+        deliveryLongitude: payload.deliveryLongitude,
+        notes: payload.notes,
+      });
+      await refreshData();
+      const refreshedWorkspace = await fetchAuthenticatedWorkspaceData();
+      setOrders(refreshedWorkspace.orders);
+      return {
+        order: refreshedWorkspace.orders.find((order) => order.id === orderId) ?? null,
+        error: refreshedWorkspace.orders.some((order) => order.id === orderId)
+          ? undefined
+          : getLocalizedText(
+              language,
+              'تم إنشاء الطلب لكن تعذر تحميل تفاصيله. افتح صفحة الحساب لتحديث الطلبات.',
+              'The order was created, but its details could not be loaded. Refresh orders in your account.',
+              'La commande est créée, mais ses détails n’ont pas pu être chargés. Actualisez vos commandes.'
+            ),
+      };
+    } catch (error) {
+      return {
+        order: null,
+        error: error instanceof Error ? error.message : 'FIND order creation failed.',
       };
     }
   };
@@ -2139,8 +2833,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const moderateReview: MarketplaceContextValue['moderateReview'] = async (payload) => {
     const notReady = requireConnected();
     if (notReady) return { ok: false, error: notReady };
-    if (!canAccessAdminDashboard(currentUser)) {
-      return { ok: false, error: 'Admin privileges required' };
+    if (!canAccessModerationDashboard(currentUser)) {
+      return { ok: false, error: 'Content moderation privileges required' };
     }
     try {
       await sbModerateReview(payload);
@@ -2167,8 +2861,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   ) => {
     const notReady = requireConnected();
     if (notReady) return { ok: false, error: notReady };
-    if (!canAccessAdminDashboard(currentUser)) {
-      return { ok: false, error: 'Admin privileges required' };
+    if (!canAccessModerationDashboard(currentUser)) {
+      return { ok: false, error: 'Content moderation privileges required' };
     }
     try {
       await sbDismissReviewReport(reportId, adminNote);
@@ -2779,34 +3473,28 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setAdminTimeRangeState(range);
       if (!canAccessAdminDashboard(currentUser)) return;
       if (supabaseStatus.connected) {
-        void sbFetchAdminStats(range).then((rpcStats) => {
-          setAdminStats(
-            rpcStats ??
-              computeAdminPlatformStats({
-                profiles: adminProfiles,
-                stores,
-                listings,
-                orders,
-                reviewReports,
-                complaints,
-                categories: categoryRecords,
-                range,
-              })
-          );
-        });
+        setAdminDataStatus('loading');
+        setAdminDataErrors([]);
+        void sbFetchAdminStats(range)
+          .then((rpcStats) => {
+            setAdminStats(rpcStats);
+            setAdminDataStatus('ready');
+          })
+          .catch((error: unknown) => {
+            console.error('Unable to load admin statistics for the selected range.', error);
+            setAdminDataErrors([
+              getLocalizedText(
+                languageRef.current,
+                'تعذر تحميل الإحصائيات للفترة المحددة. أعد المحاولة.',
+                'Could not load statistics for the selected period. Please retry.',
+                'Impossible de charger les statistiques de cette période. Réessayez.'
+              ),
+            ]);
+            setAdminDataStatus('error');
+          });
       }
     },
-    [
-      currentUser,
-      supabaseStatus.connected,
-      adminProfiles,
-      stores,
-      listings,
-      orders,
-      reviewReports,
-      complaints,
-      categoryRecords,
-    ]
+    [currentUser, supabaseStatus.connected]
   );
 
   const adminSetUserStatus: MarketplaceContextValue['adminSetUserStatus'] = async (
@@ -2909,6 +3597,46 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
+  const adminReviewCourier: MarketplaceContextValue['adminReviewCourier'] = async (
+    courierId,
+    decision,
+    reason
+  ) => {
+    const notReady = requireConnected();
+    if (notReady) return { ok: false, error: notReady };
+    if (!canAccessAdminDashboard(currentUser)) {
+      return { ok: false, error: 'Admin privileges required' };
+    }
+    const validation = validateCourierDecision(decision, reason);
+    if (!validation.valid) {
+      const msg = getLocalizedText(
+        language,
+        'يرجى تسجيل سبب واضح لرفض طلب عامل التوصيل.',
+        'Please provide a clear reason when rejecting a courier application.',
+        'Veuillez indiquer un motif clair pour refuser une demande de livreur.'
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      await sbAdminReviewCourier(courierId, decision, reason);
+      await refreshData();
+      showToast(
+        getLocalizedText(
+          language,
+          'تم حفظ قرار مراجعة طلب عامل التوصيل',
+          'Courier application decision saved',
+          'Décision sur la demande du livreur enregistrée'
+        )
+      );
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to review courier application';
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
   const adminModerateListing: MarketplaceContextValue['adminModerateListing'] = async (
     itemType,
     itemId,
@@ -2994,6 +3722,34 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (!canAccessAdminDashboard(currentUser)) {
       return { ok: false, error: 'Admin privileges required' };
     }
+    const order = orders.find((item) => item.id === orderId);
+    if (!order) {
+      const msg = getLocalizedText(
+        language,
+        'تعذر العثور على الطلب. حدّث البيانات ثم أعد المحاولة.',
+        'Order not found in the current data. Refresh and retry.',
+        'Commande introuvable dans les données actuelles. Actualisez puis réessayez.'
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+    const validation = validateAdminOrderStatusChange(order.status, status, reason ?? '');
+    if (!validation.valid) {
+      const msg = getLocalizedText(
+        language,
+        validation.errorCode === 'reason_required'
+          ? 'يتطلب هذا التجاوز سبباً واضحاً من 3 أحرف على الأقل.'
+          : 'الطلب يحمل الحالة المطلوبة بالفعل.',
+        validation.errorCode === 'reason_required'
+          ? 'This exceptional transition requires a reason of at least 3 characters.'
+          : 'The order already has the requested status.',
+        validation.errorCode === 'reason_required'
+          ? 'Cette transition exceptionnelle exige un motif d’au moins 3 caractères.'
+          : 'La commande possède déjà ce statut.'
+      );
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
     try {
       await sbAdminUpdateOrderStatus(orderId, status, reason);
       await refreshData();
@@ -3006,9 +3762,42 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
-  const updateSettings = (patch: Partial<UserSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-    showToast(language === 'ar' ? 'تم حفظ الإعدادات' : 'Settings saved');
+  const updateSettings = (patch: Partial<UserSettings>): boolean => {
+    if (settingsLoadedKey !== currentSettingsKey) {
+      showToast(
+        getLocalizedText(
+          language,
+          'جارٍ تحميل تفضيلات هذا الحساب. أعد المحاولة بعد لحظة.',
+          'Loading this account’s preferences. Please try again in a moment.',
+          'Chargement des préférences du compte. Réessayez dans un instant.'
+        )
+      );
+      return false;
+    }
+    const nextSettings = { ...settingsRef.current, ...patch };
+    try {
+      window.localStorage.setItem(
+        `${USER_SETTINGS_STORAGE_PREFIX}${currentSettingsKey}`,
+        JSON.stringify(nextSettings)
+      );
+    } catch (error) {
+      console.error('Unable to save HANOUTI settings.', error);
+      showToast(
+        getLocalizedText(
+          language,
+          'تعذر حفظ الإعدادات على هذا الجهاز.',
+          'Could not save settings on this device.',
+          'Impossible d’enregistrer les paramètres sur cet appareil.'
+        )
+      );
+      return false;
+    }
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    showToast(
+      getLocalizedText(language, 'تم حفظ الإعدادات.', 'Settings saved.', 'Paramètres enregistrés.')
+    );
+    return true;
   };
 
   return (
@@ -3020,15 +3809,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         setLanguage,
         supabaseStatus,
         isLoadingData,
+        catalogError,
+        catalogWarnings,
         recheckSupabaseConnection,
         refreshData,
         activePage,
         selectedListingId,
         selectedStoreId,
         selectedThreadId,
+        selectedFindOfferId,
         navigateTo,
         searchQuery,
         setSearchQuery,
+        localSearchQuery,
+        setLocalSearchQuery,
         activeCategory,
         setActiveCategory,
         typeFilter,
@@ -3050,6 +3844,11 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         activeStores,
         activeListings,
         filteredListings,
+        compareListingIds,
+        toggleCompareListing,
+        clearComparedListings,
+        favoriteListingIds,
+        toggleFavoriteListing,
         customerReferenceCoords,
         setCustomerReferenceCoords,
         searchRadiusKm,
@@ -3061,8 +3860,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         currentUser,
         passwordRecoveryMode,
         login,
+        signInWithGoogle,
         logout,
         requestPasswordReset,
+        resendSignupConfirmation,
         completePasswordRecovery,
         dismissPasswordRecovery,
         registerCustomer,
@@ -3088,6 +3889,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         availableCouriers,
         refreshCouriers,
         placeOrder,
+        placeFindOfferOrder,
         updateOrderStatus,
         assignOrderCourier,
         cancelCustomerOrder,
@@ -3126,17 +3928,23 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         adminProfiles,
         adminAuditLogs,
         adminStats,
+        adminDataStatus,
+        adminDataErrors,
+        adminDataHasLoaded,
         adminTimeRange,
         setAdminTimeRange,
         adminSetUserStatus,
         adminSetUserRole,
         adminReviewStore,
+        adminReviewCourier,
         adminModerateListing,
         adminUpsertCategory,
         adminDeleteCategory,
         adminUpdateOrderStatus,
         settings,
         updateSettings,
+        darkMode,
+        setDarkMode,
         toastMessage,
         showToast,
       }}

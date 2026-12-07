@@ -28,6 +28,8 @@ import { formatDistanceKm } from '../utils/geo';
 import { ProductCard } from './ProductCard';
 import { ProductVisual } from './ProductVisual';
 import { ReviewsTrustSection } from './reviews/ReviewsTrustSection';
+import { isListingOfferActive, isListingOfferScheduled } from '../utils/offers';
+import { useOfferClock } from '../hooks/useOfferClock';
 
 export const ProductDetailView: React.FC = () => {
   const {
@@ -53,6 +55,9 @@ export const ProductDetailView: React.FC = () => {
   const listing = selectedListingId
     ? listings.find((l) => l.id === selectedListingId)
     : listings[0];
+  const offerNow = useOfferClock(listing ? [listing] : []);
+  const showOriginalPrice =
+    !listing || !isListingOfferScheduled(listing) || isListingOfferActive(listing, offerNow);
 
   const relatedListings = useMemo(() => {
     if (!listing) return [];
@@ -204,7 +209,9 @@ export const ProductDetailView: React.FC = () => {
             <span className="text-2xl sm:text-3xl font-bold text-[#0B3B2C] tabular-nums">
               {formatDzd(listing.priceDzd, language)}
             </span>
-            {listing.originalPriceDzd && listing.originalPriceDzd > listing.priceDzd && (
+            {showOriginalPrice &&
+              listing.originalPriceDzd &&
+              listing.originalPriceDzd > listing.priceDzd && (
               <span className="text-base text-[#52635B] line-through tabular-nums">
                 {formatDzd(listing.originalPriceDzd, language)}
               </span>

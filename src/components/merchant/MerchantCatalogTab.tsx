@@ -35,6 +35,15 @@ import { ProductVisual } from '../ProductVisual';
 
 type StockFilter = 'all' | 'low' | 'out' | 'hidden';
 
+const toDateTimeInputValue = (value?: string): string => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
+};
+
 interface MerchantCatalogTabProps {
   language: Language;
   store: Store;
@@ -135,6 +144,12 @@ export const MerchantCatalogTab: React.FC<MerchantCatalogTabProps> = ({
   );
   const [durationLabel, setDurationLabel] = useState(editingListing?.durationLabel ?? '');
   const [isSpecialOffer, setIsSpecialOffer] = useState(editingListing?.isSpecialOffer ?? false);
+  const [offerStartsAt, setOfferStartsAt] = useState(
+    toDateTimeInputValue(editingListing?.offerStartsAt)
+  );
+  const [offerEndsAt, setOfferEndsAt] = useState(
+    toDateTimeInputValue(editingListing?.offerEndsAt)
+  );
   const [isListingActive, setIsListingActive] = useState(editingListing?.isActive ?? true);
   const [imageUrl, setImageUrl] = useState(editingListing?.imageUrl ?? '');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -170,6 +185,8 @@ export const MerchantCatalogTab: React.FC<MerchantCatalogTabProps> = ({
     setServiceMode(editingListing?.serviceMode ?? 'on_site');
     setDurationLabel(editingListing?.durationLabel ?? '');
     setIsSpecialOffer(editingListing?.isSpecialOffer ?? false);
+    setOfferStartsAt(toDateTimeInputValue(editingListing?.offerStartsAt));
+    setOfferEndsAt(toDateTimeInputValue(editingListing?.offerEndsAt));
     setIsListingActive(editingListing?.isActive ?? true);
     setImageUrl(editingListing?.imageUrl ?? '');
     setImageUploadError(null);
@@ -273,6 +290,27 @@ export const MerchantCatalogTab: React.FC<MerchantCatalogTabProps> = ({
       return;
     }
 
+    const startsAtMs = offerStartsAt ? new Date(offerStartsAt).getTime() : null;
+    const endsAtMs = offerEndsAt ? new Date(offerEndsAt).getTime() : null;
+    if (
+      isSpecialOffer &&
+      ((startsAtMs === null) !== (endsAtMs === null) ||
+        (startsAtMs !== null &&
+          endsAtMs !== null &&
+          (!Number.isFinite(startsAtMs) ||
+            !Number.isFinite(endsAtMs) ||
+            startsAtMs >= endsAtMs)))
+    ) {
+      setFormError(
+        txt(
+          'أدخل تاريخي بداية ونهاية صحيحين، ويجب أن تكون النهاية بعد البداية.',
+          'Enter both valid offer dates; the end must be after the start.',
+          'Saisissez les deux dates valides ; la fin doit être après le début.'
+        )
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload: NewListingInput = {
@@ -286,6 +324,10 @@ export const MerchantCatalogTab: React.FC<MerchantCatalogTabProps> = ({
         originalPriceDzd: parsedOrig,
         stock: parsedStock,
         isSpecialOffer,
+        offerStartsAt:
+          isSpecialOffer && offerStartsAt ? new Date(offerStartsAt).toISOString() : null,
+        offerEndsAt:
+          isSpecialOffer && offerEndsAt ? new Date(offerEndsAt).toISOString() : null,
         imageUrl: imageUrl.trim() || undefined,
         isActive: isListingActive,
         ...(formType === 'service'
@@ -826,6 +868,39 @@ export const MerchantCatalogTab: React.FC<MerchantCatalogTabProps> = ({
               </span>
             </label>
           </div>
+
+          {isSpecialOffer && (
+            <div className="space-y-3 rounded-xl border border-[#E2E7E4] bg-[#FAFBF9] p-4">
+              <p className="text-sm text-[#52635B]">
+                {txt(
+                  'يمكن ترك التاريخين فارغين لعرض العرض دون موعد. الجدولة تتحكم بظهور العرض فقط ولا تغيّر السعر تلقائياً.',
+                  'Leave both dates empty for an ongoing offer. Scheduling controls offer visibility only and never changes the price automatically.',
+                  'Laissez les deux dates vides pour une offre continue. La programmation contrôle uniquement sa visibilité, sans modifier le prix.'
+                )}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-semibold">
+                  {txt('بداية العرض', 'Offer starts', 'Début de l’offre')}
+                  <input
+                    type="datetime-local"
+                    value={offerStartsAt}
+                    onChange={(event) => setOfferStartsAt(event.target.value)}
+                    className="mt-1 h-11 w-full rounded-lg border border-[#E2E7E4] px-3 text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-semibold">
+                  {txt('نهاية العرض', 'Offer ends', 'Fin de l’offre')}
+                  <input
+                    type="datetime-local"
+                    value={offerEndsAt}
+                    min={offerStartsAt || undefined}
+                    onChange={(event) => setOfferEndsAt(event.target.value)}
+                    className="mt-1 h-11 w-full rounded-lg border border-[#E2E7E4] px-3 text-sm"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button

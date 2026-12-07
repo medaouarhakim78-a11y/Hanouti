@@ -100,3 +100,33 @@ export const validatePasswordStrength = (
   }
   return { valid: true };
 };
+
+export const normalizePositiveInteger = (
+  value: number,
+  options?: { maximum?: number }
+): number => {
+  if (!Number.isFinite(value)) return 1;
+  const normalized = Math.floor(value);
+  if (normalized < 1) return 1;
+  if (typeof options?.maximum === 'number' && options.maximum >= 1) {
+    return Math.min(normalized, options.maximum);
+  }
+  return normalized;
+};
+
+export const validateOrderCustomerInput = (input: {
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+}): { valid: boolean; errorCode?: 'name_required' | 'phone_invalid' | 'address_required' } => {
+  if (input.customerName.trim().length < 2) {
+    return { valid: false, errorCode: 'name_required' };
+  }
+  if (!isValidDzPhone(input.customerPhone)) {
+    return { valid: false, errorCode: 'phone_invalid' };
+  }
+  if (input.deliveryAddress.trim().length < 5) {
+    return { valid: false, errorCode: 'address_required' };
+  }
+  return { valid: true };
+};

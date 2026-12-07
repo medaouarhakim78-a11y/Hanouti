@@ -1,23 +1,47 @@
 import React from 'react';
-import { Clock, MapPin, Package, ShoppingBag, Star, Store as StoreIcon, Wrench } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Clock,
+  Heart,
+  MapPin,
+  Package,
+  ShoppingBag,
+  Star,
+  Store as StoreIcon,
+  Wrench,
+} from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import {
   formatDzd,
   getCategoryLabel,
   getCommuneLabel,
+  getLocalizedText,
   getServiceModeLabel,
 } from '../i18n/translations';
 import type { Listing } from '../types/marketplace';
 import { formatDistanceKm } from '../utils/geo';
 import { ProductVisual } from './ProductVisual';
+import { isListingOfferActive, isListingOfferScheduled } from '../utils/offers';
+import { useOfferClock } from '../hooks/useOfferClock';
 
 interface ProductCardProps {
   listing: Listing;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ listing }) => {
-  const { language, t, stores, categories, addToCart, navigateTo, getStoreDistanceKm } =
-    useMarketplace();
+  const {
+    language,
+    t,
+    stores,
+    categories,
+    addToCart,
+    navigateTo,
+    getStoreDistanceKm,
+    compareListingIds,
+    toggleCompareListing,
+    favoriteListingIds,
+    toggleFavoriteListing,
+  } = useMarketplace();
 
   const store = stores.find((s) => s.id === listing.storeId);
   const distanceKm = getStoreDistanceKm(listing.storeId);
@@ -34,6 +58,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ listing }) => {
 
   const isService = listing.type === 'service';
   const isOutOfStock = listing.stock <= 0;
+  const isCompared = compareListingIds.includes(listing.id);
+  const isFavorite = favoriteListingIds.includes(listing.id);
+  const offerNow = useOfferClock([listing]);
+  const showOriginalPrice =
+    !isListingOfferScheduled(listing) || isListingOfferActive(listing, offerNow);
+  const favoriteLabel = isFavorite ? t.favoriteRemove : t.favoriteAdd;
+  const compareLabel = isCompared
+    ? getLocalizedText(language, 'إزالة من المقارنة', 'Remove from comparison', 'Retirer de la comparaison')
+    : getLocalizedText(language, 'أضف للمقارنة', 'Add to comparison', 'Ajouter à la comparaison');
 
   return (
     <article
@@ -44,18 +77,34 @@ export const ProductCard: React.FC<ProductCardProps> = ({ listing }) => {
       }`}
     >
       {/* 4:3 Image Frame */}
-      <button
-        type="button"
-        onClick={() => navigateTo('product', { listingId: listing.id })}
-        className="relative aspect-[4/3] w-full overflow-hidden bg-[#F3F5F2] text-start cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0B3B2C]"
-      >
-        <ProductVisual
-          imageUrl={listing.imageUrl}
-          illustrationKey={listing.illustrationKey}
-          alt={title}
-          className="transition-transform duration-300 group-hover:scale-[1.03]"
-        />
-      </button>
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F3F5F2]">
+        <button
+          type="button"
+          onClick={() => navigateTo('product', { listingId: listing.id })}
+          className="absolute inset-0 h-full w-full text-start cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0B3B2C]"
+        >
+          <ProductVisual
+            imageUrl={listing.imageUrl}
+            illustrationKey={listing.illustrationKey}
+            alt={title}
+            className="transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => toggleFavoriteListing(listing.id)}
+          aria-label={favoriteLabel}
+          aria-pressed={isFavorite}
+          title={favoriteLabel}
+          className={`absolute top-3 end-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B38] ${
+            isFavorite
+              ? 'border-rose-200 bg-white text-rose-600'
+              : 'border-white/80 bg-white/95 text-[#52635B] hover:text-rose-600'
+          }`}
+        >
+          <Heart className={`h-5 w-5 ${isFavorite ? 'fill-current' : ''}`} />
+        </button>
+      </div>
 
       {/* Content */}
       <div className="p-4 sm:p-5 flex flex-col flex-1 gap-2.5">
@@ -148,34 +197,53 @@ export const ProductCard: React.FC<ProductCardProps> = ({ listing }) => {
             <span className="text-base font-bold text-[#0B3B2C] tabular-nums">
               {formatDzd(listing.priceDzd, language)}
             </span>
-            {listing.originalPriceDzd && listing.originalPriceDzd > listing.priceDzd && (
+            {showOriginalPrice &&
+              listing.originalPriceDzd &&
+              listing.originalPriceDzd > listing.priceDzd && (
               <span className="text-xs text-[#52635B] line-through tabular-nums">
                 {formatDzd(listing.originalPriceDzd, language)}
               </span>
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={isOutOfStock}
-            onClick={() => addToCart(listing.id, 1)}
-            className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B3B2C] ${
-              isOutOfStock
-                ? 'bg-[#E2E7E4] text-[#52635B] cursor-not-allowed'
-                : isService
-                  ? 'bg-[#C59B38] text-[#111C17] hover:bg-[#AD862A]'
-                  : 'bg-[#0B3B2C] text-white hover:bg-[#082D21]'
-            }`}
-          >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span>
-              {isOutOfStock
-                ? t.outOfStock
-                : isService
-                  ? t.bookService
-                  : t.addToCart}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => toggleCompareListing(listing.id)}
+              aria-label={compareLabel}
+              aria-pressed={isCompared}
+              title={compareLabel}
+              className={`w-9 h-9 rounded-lg border inline-flex items-center justify-center transition-all duration-200 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B3B2C] ${
+                isCompared
+                  ? 'bg-[#EBF3EF] border-[#0B3B2C] text-[#0B3B2C]'
+                  : 'bg-white border-[#E2E7E4] text-[#52635B] hover:border-[#C59B38] hover:text-[#8E6B16]'
+              }`}
+            >
+              <ArrowLeftRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              disabled={isOutOfStock}
+              onClick={() => addToCart(listing.id, 1)}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B3B2C] ${
+                isOutOfStock
+                  ? 'bg-[#E2E7E4] text-[#52635B] cursor-not-allowed'
+                  : isService
+                    ? 'bg-[#C59B38] text-[#111C17] hover:bg-[#AD862A]'
+                    : 'bg-[#0B3B2C] text-white hover:bg-[#082D21]'
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>
+                {isOutOfStock
+                  ? t.outOfStock
+                  : isService
+                    ? t.bookService
+                    : t.addToCart}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </article>

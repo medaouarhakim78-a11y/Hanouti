@@ -14,6 +14,7 @@ import {
   Star,
   Store as StoreIcon,
   Trash2,
+  Truck,
   Users,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
@@ -22,16 +23,19 @@ import {
   getLocalizedText,
   getRoleLabel,
 } from '../i18n/translations';
-import { canAccessAdminDashboard } from '../utils/admin';
+import { canAccessModerationDashboard } from '../utils/admin';
 import { sanitizeImageUrl } from '../utils/security';
 import { AdminAccessDenied } from './admin/AdminAccessDenied';
 import { AdminCategoriesTab } from './admin/AdminCategoriesTab';
 import { AdminListingsTab } from './admin/AdminListingsTab';
 import { AdminMerchantsTab } from './admin/AdminMerchantsTab';
+import { AdminCouriersTab } from './admin/AdminCouriersTab';
 import { AdminOrdersTab } from './admin/AdminOrdersTab';
 import { AdminOverviewTab, type AdminSectionKey } from './admin/AdminOverviewTab';
 import { AdminRolesAuditTab } from './admin/AdminRolesAuditTab';
 import { AdminUsersTab } from './admin/AdminUsersTab';
+import { AdminFindTab } from './admin/AdminFindTab';
+import { AdminProductCatalogTab } from './admin/AdminProductCatalogTab';
 import type { ComplaintStatus, ReviewReportReason } from '../types/marketplace';
 
 export const AdminDashboard: React.FC = () => {
@@ -39,12 +43,16 @@ export const AdminDashboard: React.FC = () => {
     language,
     t,
     currentUser,
+    adminProfiles,
     stores,
     complaints,
     reviews,
     reviewReports,
     listings,
     isLoadingData,
+    adminDataStatus,
+    adminDataErrors,
+    adminDataHasLoaded,
     refreshData,
     updateComplaintStatus,
     moderateReview,
@@ -53,6 +61,7 @@ export const AdminDashboard: React.FC = () => {
   } = useMarketplace();
 
   const txt = (ar: string, en: string, fr: string) => getLocalizedText(language, ar, en, fr);
+  const isContentModerator = currentUser?.role === 'moderator';
 
   const [section, setSection] = useState<AdminSectionKey>('overview');
   const [noteMap, setNoteMap] = useState<Record<string, string>>({});
@@ -74,12 +83,19 @@ export const AdminDashboard: React.FC = () => {
     });
   }, [complaints, complaintQuery, complaintStatusFilter]);
 
-  if (!canAccessAdminDashboard(currentUser)) {
+  if (!canAccessModerationDashboard(currentUser)) {
     return <AdminAccessDenied />;
   }
 
+  const activeSection: AdminSectionKey = isContentModerator ? 'reviews' : section;
+  const visibleReports = isContentModerator
+    ? reviewReports.filter((report) => report.status === 'pending')
+    : reviewReports;
   const pendingStoresCount = stores.filter(
     (s) => (s.approvalStatus ?? 'approved') === 'pending'
+  ).length;
+  const pendingCouriersCount = adminProfiles.filter(
+    (profile) => profile.role === 'courier' && profile.registrationStatus === 'pending'
   ).length;
   const openComplaintsCount = complaints.filter((c) => c.status !== 'resolved').length;
   const pendingReportsCount = reviewReports.filter((r) => r.status === 'pending').length;
@@ -107,14 +123,30 @@ export const AdminDashboard: React.FC = () => {
       badge: pendingStoresCount,
     },
     {
+      key: 'couriers',
+      label: txt('عمال التوصيل', 'Delivery Workers', 'Livreurs'),
+      icon: Truck,
+      badge: pendingCouriersCount,
+    },
+    {
       key: 'listings',
       label: txt('المنتجات والخدمات', 'Products & Services', 'Produits & Services'),
+      icon: Package,
+    },
+    {
+      key: 'catalog',
+      label: txt('كتالوج SAVER', 'SAVER Catalog', 'Catalogue SAVER'),
       icon: Package,
     },
     {
       key: 'orders',
       label: txt('الطلبات والتوصيل', 'Orders & Delivery', 'Commandes'),
       icon: ShoppingBag,
+    },
+    {
+      key: 'find',
+      label: txt('HANOUTI FIND', 'HANOUTI FIND', 'HANOUTI FIND'),
+      icon: Search,
     },
     {
       key: 'reviews',
@@ -140,6 +172,10 @@ export const AdminDashboard: React.FC = () => {
     },
   ];
 
+  const visibleNavItems = isContentModerator
+    ? navItems.filter((item) => item.key === 'reviews')
+    : navItems;
+
   const getReportReasonLabel = (reason: ReviewReportReason): string => {
     if (reason === 'fake') return t.reportReasonFake;
     if (reason === 'spam') return t.reportReasonSpam;
@@ -148,7 +184,7 @@ export const AdminDashboard: React.FC = () => {
     return t.reportReasonOther;
   };
 
-  const activeNav = navItems.find((n) => n.key === section) ?? navItems[0];
+  const activeNav = visibleNavItems.find((n) => n.key === activeSection) ?? visibleNavItems[0];
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
@@ -164,9 +200,9 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
 
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
-            const active = section === item.key;
+            const active = activeSection === item.key;
             return (
               <button
                 key={item.key}
@@ -213,15 +249,18 @@ export const AdminDashboard: React.FC = () => {
               </span>
               <button
                 type="button"
-                disabled={refreshing || isLoadingData}
+                disabled={refreshing || isLoadingData || adminDataStatus === 'loading'}
                 onClick={async () => {
                   setRefreshing(true);
-                  await refreshData();
-                  setRefreshing(false);
+                  try {
+                    await refreshData();
+                  } finally {
+                    setRefreshing(false);
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E2E7E4] hover:border-[#0B3B2C] text-xs font-semibold text-[#111C17] cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing || isLoadingData || adminDataStatus === 'loading' ? 'animate-spin' : ''}`} />
                 <span>{txt('تحديث', 'Refresh', 'Actualiser')}</span>
               </button>
             </div>
@@ -229,8 +268,8 @@ export const AdminDashboard: React.FC = () => {
 
           {/* Mobile Section Navigation */}
           <nav className="lg:hidden flex gap-2 overflow-x-auto pb-1">
-            {navItems.map((item) => {
-              const active = section === item.key;
+            {visibleNavItems.map((item) => {
+              const active = activeSection === item.key;
               return (
                 <button
                   key={item.key}
@@ -257,27 +296,75 @@ export const AdminDashboard: React.FC = () => {
             })}
           </nav>
 
+          {adminDataStatus === 'error' ||
+          (adminDataStatus === 'loading' && !adminDataHasLoaded) ? (
+            <section
+              role={adminDataStatus === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              className="bg-white border border-[#E2E7E4] rounded-xl p-6 space-y-3"
+            >
+              <p className="text-sm font-semibold text-[#111C17]">
+                {adminDataStatus === 'loading'
+                  ? txt('جارٍ تحميل بيانات الإدارة...', 'Loading administration data...', 'Chargement des données administratives...')
+                  : txt('تعذر تحميل بيانات الإدارة.', 'Administration data could not be loaded.', 'Impossible de charger les données administratives.')}
+              </p>
+              {adminDataErrors.map((error) => (
+                <p key={error} className="text-sm text-red-700">{error}</p>
+              ))}
+              {adminDataStatus === 'error' && (
+                <button
+                  type="button"
+                  disabled={refreshing || isLoadingData}
+                  onClick={async () => {
+                    setRefreshing(true);
+                    try {
+                      await refreshData();
+                    } finally {
+                      setRefreshing(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B3B2C] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  <span>{txt('إعادة المحاولة', 'Retry', 'Réessayer')}</span>
+                </button>
+              )}
+            </section>
+          ) : (
+            <>
+              {adminDataStatus === 'loading' && (
+                <p role="status" aria-live="polite" className="text-xs text-[#52635B]">
+                  {txt('جارٍ تحديث بيانات الإدارة...', 'Refreshing administration data...', 'Mise à jour des données administratives...')}
+                </p>
+              )}
+              <div
+                aria-busy={adminDataStatus === 'loading'}
+                className={adminDataStatus === 'loading' ? 'pointer-events-none opacity-60' : ''}
+              >
           {/* Active Section Body */}
-          {section === 'overview' && <AdminOverviewTab onSelectSection={setSection} />}
-          {section === 'customers' && <AdminUsersTab />}
-          {section === 'merchants' && <AdminMerchantsTab />}
-          {section === 'listings' && <AdminListingsTab />}
-          {section === 'orders' && <AdminOrdersTab />}
-          {section === 'categories' && <AdminCategoriesTab />}
-          {section === 'roles-audit' && <AdminRolesAuditTab />}
+          {activeSection === 'overview' && <AdminOverviewTab onSelectSection={setSection} />}
+          {activeSection === 'customers' && <AdminUsersTab />}
+          {activeSection === 'merchants' && <AdminMerchantsTab />}
+          {activeSection === 'couriers' && <AdminCouriersTab />}
+          {activeSection === 'listings' && <AdminListingsTab />}
+          {activeSection === 'catalog' && <AdminProductCatalogTab />}
+          {activeSection === 'orders' && <AdminOrdersTab />}
+          {activeSection === 'find' && <AdminFindTab />}
+          {activeSection === 'categories' && <AdminCategoriesTab />}
+          {activeSection === 'roles-audit' && <AdminRolesAuditTab />}
 
           {/* Reviews & Reports Moderation */}
-          {section === 'reviews' && (
+          {activeSection === 'reviews' && (
             <div className="space-y-6">
               <section className="space-y-4">
                 <div className="flex items-center gap-2">
                   <Flag className="w-5 h-5 text-red-700" />
                   <h2 className="text-base sm:text-lg font-bold text-[#111C17]">
-                    {t.reportedReviewsSection} ({reviewReports.length})
+                    {t.reportedReviewsSection} ({visibleReports.length})
                   </h2>
                 </div>
 
-                {reviewReports.length === 0 ? (
+                {visibleReports.length === 0 ? (
                   <div className="bg-white border border-[#E2E7E4] rounded-xl p-6 text-sm text-[#52635B]">
                     {txt(
                       'لا توجد بلاغات عن التقييمات حالياً.',
@@ -287,7 +374,7 @@ export const AdminDashboard: React.FC = () => {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {reviewReports.map((rep) => {
+                    {visibleReports.map((rep) => {
                       const targetReview = reviews.find((r) => r.id === rep.reviewId);
                       const targetStore = targetReview
                         ? stores.find((s) => s.id === targetReview.storeId)
@@ -417,7 +504,7 @@ export const AdminDashboard: React.FC = () => {
                               </button>
                             )}
 
-                            {targetReview && (
+                            {targetReview && !isContentModerator && (
                               <button
                                 type="button"
                                 disabled={busyId === rep.id}
@@ -440,10 +527,11 @@ export const AdminDashboard: React.FC = () => {
                 )}
               </section>
 
-              <section className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold text-[#111C17]">
-                  {t.allReviewsSection} ({reviews.length})
-                </h2>
+              {!isContentModerator && (
+                <section className="space-y-4">
+                  <h2 className="text-base sm:text-lg font-bold text-[#111C17]">
+                    {t.allReviewsSection} ({reviews.length})
+                  </h2>
 
                 {reviews.length === 0 ? (
                   <div className="bg-white border border-[#E2E7E4] rounded-xl p-6 text-sm text-[#52635B]">
@@ -548,12 +636,13 @@ export const AdminDashboard: React.FC = () => {
                     })}
                   </div>
                 )}
-              </section>
+                </section>
+              )}
             </div>
           )}
 
           {/* Complaints & Support */}
-          {section === 'complaints' && (
+          {activeSection === 'complaints' && (
             <div className="space-y-4">
               <div className="bg-white border border-[#E2E7E4] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-8 relative">
@@ -644,6 +733,9 @@ export const AdminDashboard: React.FC = () => {
                 ))
               )}
             </div>
+          )}
+              </div>
+            </>
           )}
         </div>
       </div>
