@@ -21,6 +21,10 @@ Requirements: Node.js 20+.
 - `npm run test:qa`
 - `npm run build`
 
+## Cloudflare Workers deployment
+
+The Cloudflare build uses `npm run build` followed by `npx wrangler deploy`. `wrangler.jsonc` publishes the generated `dist/` files to the `hanouti` Worker and enables SPA route fallback. Configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` as Cloudflare build variables; do not commit `.env.local`.
+
 ## Merchant and courier registration review
 
 Before deploying the registration-review UI, apply `supabase/registration_approval_migration.sql` to the configured Supabase project after the existing schema and RBAC migrations. Existing merchant, store, and courier approvals are preserved; new registrations remain pending until an Admin reviews them.
